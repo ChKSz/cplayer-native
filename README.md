@@ -36,3 +36,6 @@ npm run dev
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
+
+### 社区支持
+感谢[Linux Do](https://linux.do)
