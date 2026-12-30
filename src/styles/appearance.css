@@ -37,11 +37,6 @@
 }
 
 /* ================= Appearance Settings Panel ================= */
-.miuix-card > .pref-title,
-.appearance-section-title {
-  padding: 8px 6px 4px;
-}
-
 .appearance-choices {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

@@ -66,11 +66,11 @@ export function rubberBand(value: number, min: number, max: number, limit = 0.22
 }
 
 /**
- * Computes drag position for the bottom capsule pill:
+ * Computes drag target position for the bottom capsule pill:
  * - If the user grabbed the currently active slot (grabbedActive=true),
  *   movement is 100% relative to the initial touch point -> ZERO jump!
- * - If the user touched another slot and started dragging, the pill smoothly
- *   tracks toward the finger slot center without teleporting abruptly on pixel 1.
+ * - If the user touched another slot, target is strictly 1:1 finger-centered
+ *   (`pointerRelX / slotWidth - 0.5`), never depending on `dx` returning to 0.
  */
 export function computeCapsuleDragPos(params: {
   grabbedActive: boolean;
@@ -78,21 +78,45 @@ export function computeCapsuleDragPos(params: {
   dx: number;
   slotWidth: number;
   pointerRelX: number;
-  dragBlend: number; // 0..1 ramps up over first 28px of drag
   maxIndex: number;
 }): number {
-  const { grabbedActive, startPos, dx, slotWidth, pointerRelX, dragBlend, maxIndex } = params;
+  const { grabbedActive, startPos, dx, slotWidth, pointerRelX, maxIndex } = params;
   if (slotWidth <= 0) return startPos;
 
-  let raw: number;
-  if (grabbedActive) {
-    raw = startPos + dx / slotWidth;
-  } else {
-    const fingerSlot = pointerRelX / slotWidth - 0.5;
-    const t = Math.max(0, Math.min(1, dragBlend));
-    raw = startPos + (fingerSlot - startPos) * t;
-  }
+  const raw = grabbedActive
+    ? startPos + dx / slotWidth
+    : pointerRelX / slotWidth - 0.5;
+
   return rubberBand(raw, 0, maxIndex, 0.2);
+}
+
+/**
+ * Smooth exponential follow toward `targetPos` used while gliding from an
+ * initial non-active tab press to the finger. Once within 0.008 slots of
+ * `targetPos`, snaps and reports `locked: true` so subsequent dragging is
+ * instant 1:1 with zero lag.
+ */
+export function stepDragFollow(
+  currentPos: number,
+  targetPos: number,
+  dt: number,
+  responsiveness = 26,
+): { pos: number; vel: number; locked: boolean } {
+  const clampedDt = Math.min(Math.max(dt, 0.001), 0.032);
+  const alpha = 1 - Math.exp(-clampedDt * responsiveness);
+  const nextPos = currentPos + (targetPos - currentPos) * alpha;
+  if (Math.abs(targetPos - nextPos) < 0.008) {
+    return {
+      pos: targetPos,
+      vel: (targetPos - currentPos) / clampedDt,
+      locked: true,
+    };
+  }
+  return {
+    pos: nextPos,
+    vel: (nextPos - currentPos) / clampedDt,
+    locked: false,
+  };
 }
 
 /**

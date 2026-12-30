@@ -5,6 +5,7 @@ import {
   type SheetDetent,
 } from '../engine/dockPhysics';
 import { triggerHaptic } from '../services/transport';
+import { IconChevronLeft } from './Icons';
 
 export interface DraggableSheetHandle {
   beginExternalDrag: (clientY: number) => void;
@@ -19,6 +20,7 @@ interface DraggableSheetProps {
   subtitle?: string;
   headerAction?: ReactNode;
   initialDetent?: 'half' | 'full';
+  onBack?: () => void;
   onClose: () => void;
   children: ReactNode;
 }
@@ -33,7 +35,7 @@ interface DraggableSheetProps {
  */
 export const DraggableSheet = forwardRef<DraggableSheetHandle, DraggableSheetProps>(
   function DraggableSheet(
-    { open, title, subtitle, headerAction, initialDetent = 'half', onClose, children },
+    { open, title, subtitle, headerAction, initialDetent = 'half', onBack, onClose, children },
     ref,
   ) {
     const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -96,6 +98,13 @@ export const DraggableSheet = forwardRef<DraggableSheetHandle, DraggableSheetPro
         setSheetY(closedY, true);
       }
     }, [open, initialDetent]);
+
+    const hasBack = Boolean(onBack);
+    useEffect(() => {
+      if (open && bodyRef.current) {
+        bodyRef.current.scrollTop = 0;
+      }
+    }, [open, title, hasBack]);
 
     // External drag (pulling straight up from bottom capsule or right orb)
     const extRef = useRef<{
@@ -264,9 +273,21 @@ export const DraggableSheet = forwardRef<DraggableSheetHandle, DraggableSheetPro
           >
             <div className="sheet-grabber" />
             <div className="sheet-header">
-              <div style={{ minWidth: 0 }}>
-                <h3 className="sheet-title">{title}</h3>
-                {subtitle && <span className="sheet-sub">{subtitle}</span>}
+              <div className="sheet-header-left">
+                {onBack && (
+                  <button
+                    type="button"
+                    className="sheet-back-btn tap"
+                    aria-label="返回"
+                    onClick={onBack}
+                  >
+                    <IconChevronLeft size={16} />
+                  </button>
+                )}
+                <div style={{ minWidth: 0 }}>
+                  <h3 className="sheet-title">{title}</h3>
+                  {subtitle && <span className="sheet-sub">{subtitle}</span>}
+                </div>
               </div>
               {headerAction}
             </div>

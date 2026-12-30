@@ -95,6 +95,8 @@ function CustomWallpaperBackground() {
 export function App() {
   const init = usePlayerStore((s) => s.init);
   const activeSheet = usePlayerStore((s) => s.activeSheet);
+  const settingsSubPage = usePlayerStore((s) => s.settingsSubPage);
+  const setSettingsSubPage = usePlayerStore((s) => s.setSettingsSubPage);
   const openSheet = usePlayerStore((s) => s.openSheet);
   const closeSheet = usePlayerStore((s) => s.closeSheet);
   const toastMessage = usePlayerStore((s) => s.toastMessage);
@@ -113,6 +115,11 @@ export function App() {
   useEffect(() => {
     const onAndroidBack = (e: Event) => {
       const st = usePlayerStore.getState();
+      if (st.activeSheet === 'settings' && st.settingsSubPage) {
+        st.setSettingsSubPage(null);
+        e.preventDefault();
+        return;
+      }
       if (st.activeSheet) {
         st.closeSheet();
         e.preventDefault();
@@ -205,6 +212,11 @@ export function App() {
           title={sheetMeta.title}
           subtitle={sheetMeta.subtitle}
           initialDetent={activeSheet === 'quality' || activeSheet === 'settings' ? 'full' : 'half'}
+          onBack={
+            activeSheet === 'settings' && settingsSubPage
+              ? () => setSettingsSubPage(null)
+              : undefined
+          }
           onClose={closeSheet}
         >
           <SheetContentRenderer onRequestExpand={() => sheetRef.current?.expandToFull()} />

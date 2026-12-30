@@ -16,12 +16,13 @@ import {
   sortPlaylistsRecentFirst,
   subscribeHistory,
 } from '../services/listeningHistory';
-import { compressImageFile } from '../stores/appearance';
+import { compressImageFile, useAppearance } from '../stores/appearance';
 import {
   cpSync,
   musicService,
   usePlayerStore,
   type LyricFontSize,
+  type SettingsSubPage,
   type SleepTimerMode,
 } from '../stores/usePlayerStore';
 import { TrackCover } from './TrackCover';
@@ -31,8 +32,13 @@ import {
   SOURCE_META,
   songSourceOf,
   type MusicSource,
+  type QualityLevel,
 } from '../types/music';
-import { AppearanceSettings } from './AppearanceSettings';
+import {
+  AppearanceSettings,
+  BG_MODE_LABELS,
+  PLAYER_STYLE_LABELS,
+} from './AppearanceSettings';
 import {
   BATCH_ADD_DONE_EVENT,
   PLAYLIST_ORDER_EVENT,
@@ -42,14 +48,24 @@ import {
 } from './PlaylistPage';
 import {
   IconCheck,
+  IconChevronRight,
   IconClose,
+  IconCloud,
+  IconDatabase,
+  IconDisc,
   IconDownload,
   IconHeart,
+  IconLyrics,
+  IconMoon,
+  IconPalette,
   IconPlus,
   IconRefresh,
   IconSettings,
+  IconSliders,
+  IconSparkles,
   IconSwap,
   IconTrash,
+  IconUser,
 } from './Icons';
 
 export function SheetContentRenderer({
@@ -89,8 +105,20 @@ export function SheetContentRenderer({
   }
 }
 
+const SETTINGS_SUBPAGE_TITLES: Record<Exclude<SettingsSubPage, null>, string> = {
+  appearance: '外观与播放页',
+  playback: '音质与播放',
+  sleep: '睡眠定时',
+  lyrics: '歌词显示',
+  gestures: '交互手势',
+  syncNodes: '同步与容灾',
+  storage: '存储与缓存',
+  updates: '关于与更新',
+};
+
 export function useSheetHeaderMeta(): { title: string; subtitle: string } {
   const activeSheet = usePlayerStore((s) => s.activeSheet);
+  const settingsSubPage = usePlayerStore((s) => s.settingsSubPage);
   const playMode = usePlayerStore((s) => s.playMode);
   const queueLen = usePlayerStore((s) => s.queue.length);
   const user = usePlayerStore((s) => s.user);
@@ -109,7 +137,7 @@ export function useSheetHeaderMeta(): { title: string; subtitle: string } {
     case 'quality':
       return {
         title: '音质选择',
-        subtitle: '各音源与网络独立保存，实际音质以歌曲和权限为准',
+        subtitle: '',
       };
     case 'account':
       return {
@@ -118,8 +146,8 @@ export function useSheetHeaderMeta(): { title: string; subtitle: string } {
       };
     case 'settings':
       return {
-        title: '应用设置',
-        subtitle: '播放、音质、歌词、网络缓存与更新',
+        title: settingsSubPage ? SETTINGS_SUBPAGE_TITLES[settingsSubPage] : '设置',
+        subtitle: '',
       };
     case 'importPlaylist':
       return {
@@ -328,6 +356,31 @@ function QueueSheetBody() {
   );
 }
 
+function formatConciseQualitySpec(level: QualityLevel, source: MusicSource): string {
+  switch (level) {
+    case 'auto':
+      return source === 'wy' ? '按设备匹配' : '默认无损';
+    case 'standard':
+      return '128 kbps';
+    case 'higher':
+      return '192 kbps';
+    case 'exhigh':
+      return '320 kbps';
+    case 'lossless':
+      return '48 kHz / 16 bit';
+    case 'hires':
+      return '192 kHz / 24 bit';
+    case 'jyeffect':
+      return '96 kHz / 24 bit';
+    case 'sky':
+      return '5.1 环绕';
+    case 'jymaster':
+      return source === 'wy' ? '192 kHz / 24 bit' : 'Master';
+    default:
+      return '';
+  }
+}
+
 function QualitySheetBody() {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const currentSongData = usePlayerStore((s) => s.currentSongData);
@@ -351,67 +404,57 @@ function QualitySheetBody() {
   const sources: MusicSource[] = ['wy', 'qq', 'kg'];
 
   const curTrackSource = currentTrack ? songSourceOf(currentTrack.id) : null;
-  const sourceLabel =
-    curTrackSource === 'qq'
-      ? currentSongData?.qqNative
-        ? 'QQ 音乐 (SVIP)'
-        : 'QQ 音乐'
-      : curTrackSource
-        ? SOURCE_META[curTrackSource].name
-        : null;
+  const isQqSvip = curTrackSource === 'qq' && Boolean(currentSongData?.qqNative);
+  const sourceTagClass = isQqSvip ? 'svip' : curTrackSource || 'wy';
+  const sourceTagText = isQqSvip
+    ? 'QQ SVIP'
+    : curTrackSource
+      ? SOURCE_META[curTrackSource].label
+      : '';
 
-  const formatLabel = audioInfo?.format ? audioInfo.format : '以解码流为准';
-  const sampleRateLabel = audioInfo?.sampleRate
+  const specChips: string[] = [];
+  if (audioInfo?.format) {
+    specChips.push(audioInfo.format.trim().toUpperCase());
+  }
+  const srText = audioInfo?.sampleRate
     ? `${(audioInfo.sampleRate / 1000).toFixed(audioInfo.sampleRate % 1000 === 0 ? 0 : 1)} kHz`
-    : '播放后由设备返回';
-  const bitDepthLabel = audioInfo?.bitDepth ? `${audioInfo.bitDepth} bit` : '播放后由设备返回';
-  const bitrateLabel = audioInfo?.bitrate
-    ? `${Math.round(audioInfo.bitrate / 1000)} kbps`
-    : '未返回';
-  const fileSizeLabel = audioInfo?.fileSize
-    ? `${(audioInfo.fileSize / 1024 / 1024).toFixed(2)} MB`
     : null;
+  const bdText = audioInfo?.bitDepth ? `${audioInfo.bitDepth} bit` : null;
+  if (srText && bdText) {
+    specChips.push(`${srText} / ${bdText}`);
+  } else if (srText) {
+    specChips.push(srText);
+  } else if (bdText) {
+    specChips.push(bdText);
+  }
+  if (audioInfo?.bitrate) {
+    specChips.push(`${Math.round(audioInfo.bitrate / 1000)} kbps`);
+  }
+  if (audioInfo?.fileSize) {
+    specChips.push(`${(audioInfo.fileSize / 1024 / 1024).toFixed(1)} MB`);
+  }
 
   return (
-    <div>
+    <div className="form-stack" style={{ gap: 10, paddingBottom: 20 }}>
       {currentTrack && (
-        <div className="audio-info-card">
-          <div className="audio-info-head">
-            <span>实际音频信息</span>
-            <span className="audio-info-track">{currentTrack.name}</span>
-          </div>
-          <div className="audio-info-grid">
-            <div className="audio-info-item">
-              <span>音源</span>
-              <strong>{sourceLabel}</strong>
+        <div className="audio-spec-strip" data-testid="audio-spec-strip">
+          <span className={`src-tag ${sourceTagClass}`}>{sourceTagText}</span>
+          {specChips.length > 0 ? (
+            <div className="audio-spec-chips">
+              {specChips.map((chip, idx) => (
+                <span key={`${chip}-${idx}`} className="audio-spec-item">
+                  {idx > 0 && <span className="audio-spec-sep" aria-hidden="true">·</span>}
+                  {chip}
+                </span>
+              ))}
             </div>
-            <div className="audio-info-item">
-              <span>音频格式</span>
-              <strong>{formatLabel}</strong>
-            </div>
-            <div className="audio-info-item">
-              <span>采样率</span>
-              <strong>{sampleRateLabel}</strong>
-            </div>
-            <div className="audio-info-item">
-              <span>位深</span>
-              <strong>{bitDepthLabel}</strong>
-            </div>
-            <div className="audio-info-item">
-              <span>码率</span>
-              <strong>{bitrateLabel}</strong>
-            </div>
-            {fileSizeLabel && (
-              <div className="audio-info-item">
-                <span>文件大小</span>
-                <strong>{fileSizeLabel}</strong>
-              </div>
-            )}
-          </div>
+          ) : (
+            <span className="audio-spec-placeholder">播放时显示真实解码参数</span>
+          )}
         </div>
       )}
 
-      <div className="seg-3" role="group" aria-label="配置音源" style={{ marginBottom: 8 }}>
+      <div className="seg-3" role="group" aria-label="配置音源">
         <div
           className="seg-3-thumb"
           style={{ transform: `translate3d(${sources.indexOf(source) * 100}%,0,0)` }}
@@ -429,50 +472,51 @@ function QualitySheetBody() {
         ))}
       </div>
 
-      <div className="seg-2" role="group" aria-label="网络环境" style={{ marginBottom: 10 }}>
-        <div
-          className="seg-2-thumb"
-          style={{ transform: `translate3d(${netMode === 'mobile' ? 100 : 0}%,0,0)` }}
-        />
-        <button
-          type="button"
-          aria-pressed={netMode === 'wifi'}
-          className={`seg-2-opt ${netMode === 'wifi' ? 'active' : ''}`}
-          onClick={() => setNetMode('wifi')}
-        >
-          Wi-Fi 音质{!isMeteredNetwork ? ' · 当前' : ''}
-        </button>
-        <button
-          type="button"
-          aria-pressed={netMode === 'mobile'}
-          className={`seg-2-opt ${netMode === 'mobile' ? 'active' : ''}`}
-          onClick={() => setNetMode('mobile')}
-        >
-          移动网络{isMeteredNetwork ? ' · 当前' : ''}
-        </button>
+      <div className="quality-net-bar">
+        <span className="quality-net-label">
+          {isMeteredNetwork ? '当前：移动网络' : '当前：Wi-Fi'}
+        </span>
+        <div className="net-pill-switch" role="group" aria-label="网络环境">
+          <button
+            type="button"
+            aria-pressed={netMode === 'wifi'}
+            className={`net-pill-opt ${netMode === 'wifi' ? 'active' : ''}`}
+            onClick={() => setNetMode('wifi')}
+          >
+            Wi-Fi
+          </button>
+          <button
+            type="button"
+            aria-pressed={netMode === 'mobile'}
+            className={`net-pill-opt ${netMode === 'mobile' ? 'active' : ''}`}
+            onClick={() => setNetMode('mobile')}
+          >
+            移动网
+          </button>
+        </div>
       </div>
 
       {netMode === 'mobile' && !mobileQualityLimit && (
-        <div className="notice-banner" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <span>移动网络独立音质尚未开启，当前蜂窝网络仍沿用 Wi-Fi 音质</span>
+        <div className="quality-inline-notice">
+          <span>未开启移动网独立档位</span>
           <button
             type="button"
             className="pill-btn tap"
             style={{ height: 26, padding: '0 10px', fontSize: 11.5, flexShrink: 0 }}
             onClick={() => setPreference('mobileQualityLimit', true)}
           >
-            立即开启
+            开启
           </button>
         </div>
       )}
 
       {netMode === 'wifi' && isMeteredNetwork && mobileQualityLimit && (
-        <div className="notice-banner">
-          当前处于移动网络，实际播放将优先应用「移动网络」档位设置
+        <div className="quality-inline-notice subtle">
+          <span>移动网络下优先使用「移动网」档位</span>
         </div>
       )}
 
-      <div role="radiogroup" aria-label="音质选择">
+      <div className="sys-group quality-list-group" role="radiogroup" aria-label="音质选择">
         {(source === 'wy' ? QUALITY_OPTIONS : QQ_QUALITY_OPTIONS).map((q) => {
           const selected = q.level === quality;
           return (
@@ -481,26 +525,23 @@ function QualitySheetBody() {
               type="button"
               role="radio"
               aria-checked={selected}
-              className={`sheet-card tap-soft ${selected ? 'selected' : ''}`}
-              style={{ width: '100%', textAlign: 'left', color: 'var(--ink)' }}
+              className={`quality-row tap-soft ${selected ? 'selected' : ''}`}
               onClick={() =>
                 void (netMode === 'mobile'
                   ? setMobileQuality(q.level, source)
                   : setQuality(q.level, source))
               }
             >
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 600 }}>
-                  {q.name}
-                  <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--ink-2)', fontWeight: 500 }}>
-                    {q.format}
-                  </span>
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 2 }}>
-                  {q.spec} · {q.hint}
-                </div>
-              </div>
-              {selected && <IconCheck size={18} />}
+              <span className="quality-row-left">
+                <span className="quality-name">{q.name}</span>
+                <span className="quality-fmt-pill">{q.format}</span>
+              </span>
+              <span className="quality-row-right">
+                <span className="quality-spec">{formatConciseQualitySpec(q.level, source)}</span>
+                <span className="quality-check" aria-hidden="true">
+                  {selected && <IconCheck size={16} />}
+                </span>
+              </span>
             </button>
           );
         })}
@@ -738,30 +779,30 @@ function AccountSheetBody() {
         </form>
       )}
 
-      <button
-        type="button"
-        className="miuix-card tap-soft"
-        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', textAlign: 'left' }}
-        onClick={() => openSheet('settings')}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <IconSettings size={18} />
-          <div className="pref-text">
-            <span className="pref-title">应用设置</span>
-            <span className="pref-sub">睡眠定时、音质保护、网络节点、边听边存与检查更新</span>
-          </div>
-        </div>
-        <span style={{ fontSize: 13, color: 'var(--ink-2)' }}>→</span>
-      </button>
+      <div className="sys-group">
+        <button
+          type="button"
+          className="sys-row tap-soft"
+          onClick={() => openSheet('settings')}
+        >
+          <span className="sys-icon-badge slate">
+            <IconSettings size={16} />
+          </span>
+          <span className="sys-row-title">应用设置</span>
+          <span className="sys-row-right">
+            <IconChevronRight size={15} />
+          </span>
+        </button>
+      </div>
     </div>
   );
 }
 
 const SLEEP_OPTIONS: { mode: SleepTimerMode; label: string }[] = [
   { mode: 'off', label: '关闭' },
-  { mode: '15', label: '15分' },
-  { mode: '30', label: '30分' },
-  { mode: '60', label: '60分' },
+  { mode: '15', label: '15 分' },
+  { mode: '30', label: '30 分' },
+  { mode: '60', label: '60 分' },
   { mode: 'track', label: '播完本首' },
 ];
 
@@ -770,13 +811,6 @@ const LYRIC_SIZE_OPTIONS: { value: LyricFontSize; label: string }[] = [
   { value: 'md', label: '标准' },
   { value: 'lg', label: '大' },
 ];
-
-const SETTINGS_CATEGORIES = [
-  { id: 'playback', label: '播放与音质' },
-  { id: 'lyrics', label: '歌词与视效' },
-  { id: 'storage', label: '网络与缓存' },
-  { id: 'about', label: '关于与更新' },
-] as const;
 
 function formatCountdown(endsAt: number | null): string {
   if (!endsAt) return '';
@@ -791,14 +825,57 @@ function formatBytesMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function ToggleRow({
+function qualityShortName(level: QualityLevel): string {
+  if (level === 'auto') return '自动';
+  return QUALITY_OPTIONS.find((q) => q.level === level)?.name ?? level;
+}
+
+type BadgeTone = 'orange' | 'blue' | 'violet' | 'green' | 'pink' | 'cyan' | 'amber' | 'slate';
+
+function SysNavRow({
+  icon,
+  tone,
   title,
-  subtitle,
+  value,
+  valueAccent = false,
+  testId,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  tone: BadgeTone;
+  title: string;
+  value?: string;
+  valueAccent?: boolean;
+  testId?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="sys-row tap-soft"
+      data-testid={testId}
+      onClick={onClick}
+    >
+      <span className={`sys-icon-badge ${tone}`} aria-hidden="true">
+        {icon}
+      </span>
+      <span className="sys-row-title">{title}</span>
+      <span className="sys-row-right">
+        {value && <span className={`sys-value ${valueAccent ? 'accent' : ''}`}>{value}</span>}
+        <IconChevronRight size={15} />
+      </span>
+    </button>
+  );
+}
+
+function SysToggleRow({
+  title,
+  rightTag,
   checked,
   onChange,
 }: {
   title: string;
-  subtitle: string;
+  rightTag?: string;
   checked: boolean;
   onChange: (next: boolean) => void;
 }) {
@@ -807,22 +884,32 @@ function ToggleRow({
       type="button"
       role="switch"
       aria-checked={checked}
-      className="pref-row tap-soft"
+      className="sys-row tap-soft"
       onClick={() => onChange(!checked)}
     >
-      <div className="pref-text">
-        <span className="pref-title">{title}</span>
-        <span className="pref-sub">{subtitle}</span>
-      </div>
-      <span className={`toggle-switch ${checked ? 'on' : ''}`}>
-        <span className="toggle-thumb" />
+      <span className="sys-row-title">{title}</span>
+      <span className="sys-row-right">
+        {rightTag && <span className="sys-tag">{rightTag}</span>}
+        <span className={`toggle-switch ${checked ? 'on' : ''}`}>
+          <span className="toggle-thumb" />
+        </span>
       </span>
     </button>
   );
 }
 
 function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }) {
+  const settingsSubPage = usePlayerStore((s) => s.settingsSubPage);
+  const setSettingsSubPage = usePlayerStore((s) => s.setSettingsSubPage);
+
+  const user = usePlayerStore((s) => s.user);
+  const syncStatus = usePlayerStore((s) => s.syncStatus);
+  const pendingAddCount = usePlayerStore((s) => s.pendingAddCount);
+
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const searchSource = usePlayerStore((s) => s.searchSource);
   const qualities = usePlayerStore((s) => s.qualities);
+  const mobileQualities = usePlayerStore((s) => s.mobileQualities);
   const isMeteredNetwork = usePlayerStore((s) => s.isMeteredNetwork);
   const mobileQualityLimit = usePlayerStore((s) => s.mobileQualityLimit);
   const preloadNextEnabled = usePlayerStore((s) => s.preloadNextEnabled);
@@ -854,10 +941,14 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
   const updateCheckError = usePlayerStore((s) => s.updateCheckError);
   const checkForUpdates = usePlayerStore((s) => s.checkForUpdates);
 
-  const [activeCat, setActiveCat] = useState<(typeof SETTINGS_CATEGORIES)[number]['id']>('playback');
+  const playerStyle = useAppearance((s) => s.playerStyle);
+  const bgMode = useAppearance((s) => s.mode);
+  const doubleTap = useAppearance((s) => s.doubleTap);
+  const longPress = useAppearance((s) => s.longPress);
+
   const [, setClockTick] = useState(0);
   const [cacheStats, setCacheStats] = useState({ audioBytes: 0, playlistCount: 0, lyricCount: 0 });
-  const [backupText, setBackupText] = useState(() => backupSyncUrls.join('\n'));
+  const [newNodeUrl, setNewNodeUrl] = useState('');
 
   // Hidden Easter Egg: tap version footer 5 times to unlock developer endpoints
   const [eggClicks, setEggClicks] = useState(0);
@@ -865,39 +956,19 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
   const [apiBase, setApiBase] = useState(musicService.baseUrl);
   const [syncApi, setSyncApi] = useState(cpSync.baseUrl);
 
-  const playbackRef = useRef<HTMLDivElement | null>(null);
-  const lyricsRef = useRef<HTMLDivElement | null>(null);
-  const storageRef = useRef<HTMLDivElement | null>(null);
-  const aboutRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setBackupText(backupSyncUrls.join('\n'));
-  }, [backupSyncUrls]);
-
   const refreshCacheSummary = useCallback(() => {
     void getCacheSummary().then((summary) => setCacheStats(summary));
   }, [getCacheSummary]);
 
   useEffect(() => {
     refreshCacheSummary();
-  }, [refreshCacheSummary]);
+  }, [refreshCacheSummary, settingsSubPage]);
 
   useEffect(() => {
     if (!sleepTimerEndsAt) return;
     const id = setInterval(() => setClockTick((n) => n + 1), 1000);
     return () => clearInterval(id);
   }, [sleepTimerEndsAt]);
-
-  const jumpToCategory = (id: (typeof SETTINGS_CATEGORIES)[number]['id']) => {
-    setActiveCat(id);
-    const map = {
-      playback: playbackRef.current,
-      lyrics: lyricsRef.current,
-      storage: storageRef.current,
-      about: aboutRef.current,
-    };
-    map[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
 
   const onCheckUpdate = async () => {
     const res = await checkForUpdates({ silent: false });
@@ -918,97 +989,164 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
     }
   };
 
-  const onSaveBackupNodes = () => {
-    const urls = backupText
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    setBackupSyncUrls(urls);
+  const onAddBackupNode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const candidate = newNodeUrl.trim();
+    if (!candidate) return;
+    if (!/^https?:\/\//i.test(candidate)) {
+      showToast('请输入以 https:// 开头的节点地址');
+      return;
+    }
+    if (backupSyncUrls.includes(candidate)) {
+      showToast('该备用节点已存在');
+      return;
+    }
+    setBackupSyncUrls([...backupSyncUrls, candidate]);
+    setNewNodeUrl('');
   };
 
-  const qualitySummary = (['wy', 'qq', 'kg'] as const)
-    .map((src) => {
-      const choice = QUALITY_OPTIONS.find((q) => q.level === qualities[src]);
-      return `${SOURCE_META[src].label} ${choice?.level === 'auto' ? '自动' : choice?.name}`;
-    })
-    .join(' · ');
+  const onRemoveBackupNode = (target: string) => {
+    setBackupSyncUrls(backupSyncUrls.filter((u) => u !== target));
+  };
+
+  const curSource: MusicSource = currentTrack ? songSourceOf(currentTrack.id) : searchSource;
+  const activeQualMap = isMeteredNetwork && mobileQualityLimit ? mobileQualities : qualities;
+  const currentSourceQualitySummary = `${SOURCE_META[curSource].label} ${qualityShortName(activeQualMap[curSource])}`;
+  const playbackQualitySummary = `WY ${qualityShortName(qualities.wy)} · QQ ${qualityShortName(qualities.qq)}`;
+
+  const sleepSummary =
+    sleepTimerMode === 'track'
+      ? '播完本首'
+      : sleepTimerEndsAt
+        ? `剩余 ${formatCountdown(sleepTimerEndsAt)}`
+        : '未开启';
+
+  const lyricTokens = [
+    showVerbatim && '逐字',
+    showTranslation && '翻译',
+    showRomaji && '罗马音',
+  ].filter(Boolean) as string[];
+  const lyricSummary = lyricTokens.length ? lyricTokens.slice(0, 2).join(' · ') : '标准';
+
+  const gestureTokens = [doubleTap && '双击', longPress && '长按'].filter(Boolean) as string[];
+  const gestureSummary = gestureTokens.length ? gestureTokens.join(' · ') : '滑动';
+
+  const isFailover = Boolean(activeSyncUrl && activeSyncUrl !== cpSync.baseUrl);
+  const syncNodeSummary = isFailover
+    ? '备用节点'
+    : backupSyncUrls.length > 0
+      ? `${backupSyncUrls.length} 个备用`
+      : '主节点';
+
+  const accountSyncBadge: { label: string; tone: 'ok' | 'warn' | 'conflict' | 'muted' } = !user
+    ? { label: '未登录', tone: 'muted' }
+    : syncStatus === 'conflict'
+      ? { label: '待处理冲突', tone: 'conflict' }
+      : pendingAddCount > 0
+        ? { label: `${pendingAddCount} 首待同步`, tone: 'warn' }
+        : syncStatus === 'offline'
+          ? { label: '离线镜像', tone: 'warn' }
+          : { label: '已同步', tone: 'ok' };
+
   const activeLyricSizeIdx = Math.max(
     0,
     LYRIC_SIZE_OPTIONS.findIndex((o) => o.value === lyricFontSize),
   );
 
-  return (
-    <div className="form-stack" style={{ gap: 12, paddingBottom: 24 }}>
-      {/* Sticky Category Jump Nav */}
-      <div className="settings-nav" role="tablist" aria-label="设置分类">
-        {SETTINGS_CATEGORIES.map((cat) => (
-          <button
-            key={cat.id}
-            type="button"
-            role="tab"
-            aria-selected={activeCat === cat.id}
-            className={`chip tap ${activeCat === cat.id ? 'active' : ''}`}
-            style={{ height: 30, fontSize: 12, padding: '0 12px' }}
-            onClick={() => jumpToCategory(cat.id)}
-          >
-            {cat.label}
-          </button>
-        ))}
+  const developerCard = showAdvanced ? (
+    <div className="sys-section" data-testid="easter-egg-endpoints">
+      <div className="sys-section-label">开发者接口</div>
+      <div className="sys-group sys-group-pad form-stack" style={{ gap: 8 }}>
+        <input
+          className="field"
+          value={apiBase}
+          onChange={(e) => setApiBase(e.target.value)}
+          placeholder="https://api.chksz.com/api"
+        />
+        <input
+          className="field"
+          value={syncApi}
+          onChange={(e) => setSyncApi(e.target.value)}
+          placeholder="https://sync.chksz.top/api/v1"
+        />
+        <button
+          type="button"
+          className="primary-btn tap"
+          style={{ height: 38, fontSize: 13 }}
+          onClick={() => updateEndpoints(apiBase, syncApi)}
+        >
+          保存接口配置
+        </button>
       </div>
+    </div>
+  ) : null;
 
-      {/* Section 1: Playback & Quality */}
-      <div ref={playbackRef} className="settings-group" data-testid="settings-group-playback">
-        <div className="settings-group-title">播放与音质</div>
-        <div className="miuix-card" style={{ gap: 4, padding: '8px 10px' }}>
+  // Sub-Pages
+  if (settingsSubPage === 'appearance') {
+    return (
+      <div className="settings-subpage" key="appearance" style={{ paddingBottom: 24 }}>
+        <AppearanceSettings mode="visuals" />
+      </div>
+    );
+  }
+
+  if (settingsSubPage === 'playback') {
+    return (
+      <div className="settings-subpage form-stack" key="playback" style={{ gap: 12, paddingBottom: 24 }}>
+        <div className="sys-group">
           <button
             type="button"
-            className="pref-row tap-soft"
+            className="sys-row tap-soft"
             onClick={() => openSheet('quality')}
           >
-            <div className="pref-text">
-              <span className="pref-title">分音源与分网络音质</span>
-              <span className="pref-sub">
-                {qualitySummary}
-                {isMeteredNetwork && mobileQualityLimit ? '（移动网独立音质生效中）' : ''}
-              </span>
-            </div>
-            <span style={{ fontSize: 12.5, color: 'var(--ink-2)' }}>切换 →</span>
+            <span className="sys-row-title">分音源与分网络音质</span>
+            <span className="sys-row-right">
+              <span className="sys-value">{playbackQualitySummary}</span>
+              <IconChevronRight size={15} />
+            </span>
           </button>
+        </div>
 
-          <ToggleRow
-            title="移动网络独立音质保护"
-            subtitle={`当前：${isMeteredNetwork ? '移动网络' : 'Wi-Fi / 非计量网络'} · 蜂窝流量下使用移动网络档位`}
+        <div className="sys-group">
+          <SysToggleRow
+            title="移动网络独立音质"
+            rightTag={isMeteredNetwork ? '当前：移动网' : 'Wi-Fi'}
             checked={mobileQualityLimit}
             onChange={(v) => setPreference('mobileQualityLimit', v)}
           />
-
-          <ToggleRow
-            title="下一首预解析与无缝切歌"
-            subtitle="提前解析链接并写入 ExoPlayer 队列，锁屏稳定连播"
+          <SysToggleRow
+            title="下一首预加载"
             checked={preloadNextEnabled}
             onChange={(v) => setPreference('preloadNextEnabled', v)}
           />
-
-          <ToggleRow
+          <SysToggleRow
             title="失效歌曲自动跳过"
-            subtitle="自动连播遇到版权受限或异常音源时顺延至下一首"
             checked={autoSkipFailed}
             onChange={(v) => setPreference('autoSkipFailed', v)}
           />
         </div>
+      </div>
+    );
+  }
 
-        <div className="miuix-card">
-          <div className="card-head-row">
-            <span className="card-label">睡眠定时</span>
-            <span className="card-hint">
-              {sleepTimerMode === 'track'
-                ? '本首结束后暂停'
-                : sleepTimerEndsAt
-                  ? `剩余 ${formatCountdown(sleepTimerEndsAt)}`
-                  : '未开启'}
-            </span>
+  if (settingsSubPage === 'sleep') {
+    return (
+      <div className="settings-subpage form-stack" key="sleep" style={{ gap: 12, paddingBottom: 24 }}>
+        <div className="sys-group sleep-status-hero">
+          <div className="sleep-hero-value">
+            {sleepTimerMode === 'track'
+              ? '本首结束后暂停'
+              : sleepTimerEndsAt
+                ? `剩余 ${formatCountdown(sleepTimerEndsAt)}`
+                : '已关闭'}
           </div>
-          <div className="sleep-chip-grid">
+          <div className="sleep-hero-sub">
+            {sleepTimerMode === 'off' ? '选择下方时长自动暂停播放' : '睡眠定时运行中'}
+          </div>
+        </div>
+
+        <div className="sys-group sys-group-pad">
+          <div className="sleep-pill-grid">
             {SLEEP_OPTIONS.map((opt) => (
               <button
                 key={opt.mode}
@@ -1020,180 +1158,266 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
               </button>
             ))}
           </div>
-          <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
-            由原生 Media3 后台服务执行，锁屏后到点自动音量淡出并暂停
-          </div>
         </div>
-      </div>
 
-      {/* Section 2: Lyrics & Visuals */}
-      <div ref={lyricsRef} className="settings-group" data-testid="settings-group-lyrics">
-        <div className="settings-group-title">歌词与视效</div>
-        <div className="miuix-card" style={{ gap: 4, padding: '8px 10px' }}>
-          <ToggleRow
-            title="逐字歌词动效"
-            subtitle="开启流光逐字扫词与微浮韵律"
+        <div className="sys-footnote">原生后台定时，锁屏自动淡出</div>
+      </div>
+    );
+  }
+
+  if (settingsSubPage === 'lyrics') {
+    return (
+      <div className="settings-subpage form-stack" key="lyrics" style={{ gap: 12, paddingBottom: 24 }}>
+        <div className={`lyric-preview-box lyric-size-${lyricFontSize}`} aria-hidden="true">
+          <div className="lyric-preview-active">
+            {showVerbatim ? (
+              <>
+                <span className="lyric-preview-lit">夜空中最</span>
+                <span className="lyric-preview-dim">亮的星</span>
+              </>
+            ) : (
+              <span>夜空中最亮的星</span>
+            )}
+          </div>
+          {showRomaji && <div className="lyric-preview-romaji">Yè kōng zhōng zuì liàng de xīng</div>}
+          {showTranslation && (
+            <div className="lyric-preview-tlrc">The brightest star in the night sky</div>
+          )}
+          <div className="lyric-preview-next">能否听清那仰望的人</div>
+        </div>
+
+        <div className="sys-group">
+          <SysToggleRow
+            title="逐字流光"
             checked={showVerbatim}
             onChange={(v) => setPreference('showVerbatim', v)}
           />
-          <ToggleRow
-            title="双语翻译歌词"
-            subtitle="在歌词下方显示中文译文"
+          <SysToggleRow
+            title="中文翻译"
             checked={showTranslation}
             onChange={(v) => setPreference('showTranslation', v)}
           />
-          <ToggleRow
+          <SysToggleRow
             title="日韩罗马音"
-            subtitle="展示外语歌词音译注音"
             checked={showRomaji}
             onChange={(v) => setPreference('showRomaji', v)}
           />
+        </div>
 
-          <div style={{ padding: '8px 6px 6px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-              <span className="pref-title">歌词字号</span>
-              <span className="pref-sub">即时预览生效</span>
-            </div>
-            <div className="seg-3">
-              <div
-                className="seg-3-thumb"
-                style={{ transform: `translate3d(${activeLyricSizeIdx * 100}%, 0, 0)` }}
-              />
-              {LYRIC_SIZE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  className={`seg-3-opt ${lyricFontSize === opt.value ? 'active' : ''}`}
-                  onClick={() => setLyricFontSize(opt.value)}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+        <div className="sys-group sys-group-pad">
+          <div className="sys-seg-head">
+            <span className="sys-row-title">歌词字号</span>
           </div>
-
-          <AppearanceSettings />
+          <div className="seg-3">
+            <div
+              className="seg-3-thumb"
+              style={{ transform: `translate3d(${activeLyricSizeIdx * 100}%, 0, 0)` }}
+            />
+            {LYRIC_SIZE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`seg-3-opt ${lyricFontSize === opt.value ? 'active' : ''}`}
+                onClick={() => setLyricFontSize(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
+    );
+  }
 
-      {/* Section 3: Network & Cache */}
-      <div ref={storageRef} className="settings-group" data-testid="settings-group-storage">
-        <div className="settings-group-title">网络与缓存</div>
-        <div className="miuix-card" style={{ gap: 10 }}>
-          <div className="card-head-row" style={{ gap: 10 }}>
-            <div className="pref-text">
-              <span className="pref-title">音频边听边存（500 MB LRU）</span>
-              <span className="pref-sub">
-                已占用 {formatBytesMb(cacheStats.audioBytes)} · 听过的歌自动缓存秒开
-              </span>
+  if (settingsSubPage === 'gestures') {
+    return (
+      <div className="settings-subpage form-stack" key="gestures" style={{ gap: 14, paddingBottom: 24 }}>
+        <div className="sys-group">
+          <SysToggleRow
+            title="双击舞台快捷收藏"
+            checked={doubleTap}
+            onChange={(v) => useAppearance.setState({ doubleTap: v })}
+          />
+          <SysToggleRow
+            title="长按舞台管理歌单"
+            checked={longPress}
+            onChange={(v) => useAppearance.setState({ longPress: v })}
+          />
+        </div>
+
+        <div className="sys-section">
+          <div className="sys-section-label">快捷手势</div>
+          <div className="sys-group">
+            <div className="sys-static-row">
+              <span className="sys-row-title">左右滑舞台</span>
+              <span className="sys-value">切歌</span>
+            </div>
+            <div className="sys-static-row">
+              <span className="sys-row-title">左滑 / 右滑歌曲</span>
+              <span className="sys-value">下一首 / 喜欢</span>
+            </div>
+            <div className="sys-static-row">
+              <span className="sys-row-title">长按歌曲 / 搜索键</span>
+              <span className="sys-value">多选 / 弹键盘</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (settingsSubPage === 'syncNodes') {
+    return (
+      <div className="settings-subpage form-stack" key="syncNodes" style={{ gap: 14, paddingBottom: 24 }}>
+        <div className="sys-group">
+          <div className="sys-static-row">
+            <span className="sys-row-title">当前节点</span>
+            <span className={`sys-sync-pill ${isFailover ? 'warn' : 'ok'}`}>
+              <i className="sys-sync-dot" />
+              {isFailover ? '备用节点接管中' : '主节点'}
+            </span>
+          </div>
+          <div className="sys-static-row">
+            <span className="node-url-text">{activeSyncUrl}</span>
+          </div>
+        </div>
+
+        <div className="sys-section">
+          <div className="sys-section-label">备用同步节点</div>
+          <div className="sys-group">
+            {backupSyncUrls.length > 0 ? (
+              backupSyncUrls.map((url) => (
+                <div key={url} className="node-item-row">
+                  <span className="node-url-text">{url}</span>
+                  <button
+                    type="button"
+                    className="icon-btn ghost tap"
+                    style={{ width: 28, height: 28, flexShrink: 0 }}
+                    aria-label={`移除节点 ${url}`}
+                    onClick={() => onRemoveBackupNode(url)}
+                  >
+                    <IconClose size={14} />
+                  </button>
+                </div>
+              ))
+            ) : (
+              <div className="sys-static-row">
+                <span className="sys-value">暂未配置备用节点</span>
+              </div>
+            )}
+          </div>
+
+          <form className="node-add-row" onSubmit={onAddBackupNode}>
+            <input
+              className="field"
+              type="url"
+              value={newNodeUrl}
+              onChange={(e) => setNewNodeUrl(e.target.value)}
+              placeholder="https://sync-backup.example.com/api/v1"
+              style={{ flex: 1, minWidth: 0, height: 40, fontSize: 13 }}
+            />
+            <button
+              type="submit"
+              className="primary-btn tap"
+              disabled={!newNodeUrl.trim()}
+              style={{ height: 40, padding: '0 16px', flexShrink: 0, fontSize: 13 }}
+            >
+              添加
+            </button>
+          </form>
+        </div>
+
+        {developerCard}
+      </div>
+    );
+  }
+
+  if (settingsSubPage === 'storage') {
+    return (
+      <div className="settings-subpage form-stack" key="storage" style={{ gap: 12, paddingBottom: 24 }}>
+        <div className="sys-group">
+          <div className="sys-action-row">
+            <div className="sys-action-meta">
+              <span className="sys-row-title">音频缓存</span>
+              <span className="sys-value">{formatBytesMb(cacheStats.audioBytes)}</span>
             </div>
             <button
               type="button"
               className="pill-btn tap"
-              style={{ flexShrink: 0 }}
+              style={{ height: 30, padding: '0 12px', flexShrink: 0 }}
               onClick={() => {
                 clearAudioCache();
                 refreshCacheSummary();
               }}
             >
-              清理音频
+              清理
             </button>
           </div>
 
-          <div className="card-head-row" style={{ gap: 10 }}>
-            <div className="pref-text">
-              <span className="pref-title">歌单与歌词本地缓存</span>
-              <span className="pref-sub">
-                已缓存 {cacheStats.playlistCount} 个歌单 · {cacheStats.lyricCount} 首歌词
+          <div className="sys-action-row">
+            <div className="sys-action-meta">
+              <span className="sys-row-title">歌单与歌词缓存</span>
+              <span className="sys-value">
+                {cacheStats.playlistCount} 歌单 · {cacheStats.lyricCount} 歌词
               </span>
             </div>
             <button
               type="button"
               className="pill-btn tap"
-              style={{ flexShrink: 0 }}
+              style={{ height: 30, padding: '0 12px', flexShrink: 0 }}
               onClick={() => {
                 void clearMetadataCache().then(refreshCacheSummary);
               }}
             >
-              清理数据
-            </button>
-          </div>
-        </div>
-
-        <div className="miuix-card form-stack" style={{ gap: 8 }}>
-          <div className="card-head-row">
-            <span className="card-label">同步备用节点</span>
-            <span className="card-hint">
-              {activeSyncUrl !== cpSync.baseUrl ? '备用节点接管中' : '主节点在线'}
-            </span>
-          </div>
-          <div className="info-panel" style={{ padding: '8px 11px' }}>
-            <div className="info-row" style={{ fontSize: 11.5 }}>
-              <span>当前活动节点</span>
-              <strong style={{ wordBreak: 'break-all' }}>{activeSyncUrl}</strong>
-            </div>
-          </div>
-          <textarea
-            className="field field-textarea"
-            rows={3}
-            value={backupText}
-            onChange={(e) => setBackupText(e.target.value)}
-            placeholder={'每行一个 HTTPS 备用同步地址\nhttps://sync-backup.example.com/api/v1'}
-          />
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
-              主同步节点超时或 502/503 时自动容灾切换
-            </span>
-            <button
-              type="button"
-              className="pill-btn tap"
-              style={{ flexShrink: 0 }}
-              onClick={onSaveBackupNodes}
-            >
-              保存节点
+              清理
             </button>
           </div>
         </div>
       </div>
+    );
+  }
 
-      {/* Section 4: About & Updates */}
-      <div ref={aboutRef} className="settings-group" data-testid="settings-group-about">
-        <div className="settings-group-title">关于与更新</div>
-        <div className="miuix-card">
-          <div className="card-head-row">
-            <div className="pref-text">
-              <span className="pref-title">检查版本更新</span>
-              <span className="pref-sub">当前版本 v{APP_VERSION}</span>
-            </div>
-            <button
-              type="button"
-              className="pill-btn tap"
-              disabled={checkingUpdate}
-              onClick={() => void onCheckUpdate()}
-            >
-              <IconRefresh size={13} />
-              <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
-            </button>
+  if (settingsSubPage === 'updates') {
+    return (
+      <div className="settings-subpage form-stack" key="updates" style={{ gap: 14, paddingBottom: 24 }}>
+        <div className="sys-group update-hero-card">
+          <div className="update-hero-icon" aria-hidden="true">
+            <IconDisc size={26} />
           </div>
+          <div className="update-hero-name">CPlayer</div>
+          <div className="update-hero-ver">v{APP_VERSION}</div>
+
+          <button
+            type="button"
+            className="primary-btn tap"
+            style={{ height: 38, padding: '0 22px', marginTop: 6 }}
+            disabled={checkingUpdate}
+            onClick={() => void onCheckUpdate()}
+          >
+            <IconRefresh size={14} />
+            <span>{checkingUpdate ? '检查中...' : '检查更新'}</span>
+          </button>
 
           {updateCheckError && (
-            <div style={{ fontSize: 12, color: '#fca5a5' }}>{updateCheckError}</div>
+            <div style={{ fontSize: 12, color: '#fca5a5', textAlign: 'center' }}>
+              {updateCheckError}
+            </div>
           )}
 
-          {updateInfo && (
-            <div className="info-panel">
-              {updateInfo.hasUpdate ? (
-                <UpdateDownloadControls compact />
-              ) : (
-                <div style={{ fontSize: 12.5, color: 'var(--ink-2)' }}>
-                  {updateInfo.noPublishedRelease
-                    ? `当前版本 v${APP_VERSION}（GitHub Releases 暂未发布 Tag 版本）`
-                    : `已是最新版本（v${APP_VERSION}）`}
-                </div>
-              )}
+          {updateInfo && !updateInfo.hasUpdate && (
+            <div className="sys-value" style={{ marginTop: 2 }}>
+              {updateInfo.noPublishedRelease
+                ? `当前 v${APP_VERSION} · 暂无发布版本`
+                : `已是最新版本 v${APP_VERSION}`}
             </div>
           )}
         </div>
+
+        {updateInfo?.hasUpdate && (
+          <div className="sys-group sys-group-pad">
+            <UpdateDownloadControls compact />
+          </div>
+        )}
 
         <button
           type="button"
@@ -1201,36 +1425,123 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
           data-testid="version-footer"
           onClick={onVersionTap}
         >
-          CPlayer Native v{APP_VERSION}
+          CPlayer Native · v{APP_VERSION}
         </button>
 
-        {showAdvanced && (
-          <div className="miuix-card form-stack" data-testid="easter-egg-endpoints">
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-2)' }}>
-              开发者服务配置
-            </div>
-            <input
-              className="field"
-              value={apiBase}
-              onChange={(e) => setApiBase(e.target.value)}
-              placeholder="https://api.chksz.com/api"
-            />
-            <input
-              className="field"
-              value={syncApi}
-              onChange={(e) => setSyncApi(e.target.value)}
-              placeholder="https://sync.chksz.top/api/v1"
-            />
-            <button
-              type="button"
-              className="primary-btn tap"
-              onClick={() => updateEndpoints(apiBase, syncApi)}
-            >
-              保存接口配置
-            </button>
-          </div>
-        )}
+        {developerCard}
       </div>
+    );
+  }
+
+  // Settings Home (settingsSubPage === null)
+  return (
+    <div className="form-stack" style={{ gap: 12, paddingBottom: 24 }}>
+      {/* Top Account & Sync Mini-Card */}
+      <div className="sys-group">
+        <button
+          type="button"
+          className="sys-row sys-account-row tap-soft"
+          onClick={() => openSheet('account')}
+        >
+          <span className="sys-account-avatar" aria-hidden="true">
+            {user ? user.username.slice(0, 1).toUpperCase() : <IconUser size={17} />}
+          </span>
+          <span className="sys-row-title" style={{ fontWeight: 600 }}>
+            {user ? user.username : '登录 CPlayerSync'}
+          </span>
+          <span className="sys-row-right">
+            <span className={`sys-sync-pill ${accountSyncBadge.tone}`}>
+              <i className="sys-sync-dot" />
+              {accountSyncBadge.label}
+            </span>
+            <IconChevronRight size={15} />
+          </span>
+        </button>
+      </div>
+
+      {/* Group 1: 核心体验 */}
+      <div className="sys-group" data-testid="settings-group-core">
+        <SysNavRow
+          icon={<IconPalette size={16} />}
+          tone="orange"
+          title="外观与播放页"
+          value={`${PLAYER_STYLE_LABELS[playerStyle]} · ${BG_MODE_LABELS[bgMode]}`}
+          onClick={() => setSettingsSubPage('appearance')}
+        />
+        <SysNavRow
+          icon={<IconSliders size={16} />}
+          tone="blue"
+          title="音质与播放"
+          value={currentSourceQualitySummary}
+          onClick={() => setSettingsSubPage('playback')}
+        />
+        <SysNavRow
+          icon={<IconMoon size={16} />}
+          tone="violet"
+          title="睡眠定时"
+          value={sleepSummary}
+          onClick={() => setSettingsSubPage('sleep')}
+        />
+      </div>
+
+      {/* Group 2: 显示与操控 */}
+      <div className="sys-group" data-testid="settings-group-display">
+        <SysNavRow
+          icon={<IconLyrics size={16} />}
+          tone="green"
+          title="歌词显示"
+          value={lyricSummary}
+          onClick={() => setSettingsSubPage('lyrics')}
+        />
+        <SysNavRow
+          icon={<IconSparkles size={16} />}
+          tone="pink"
+          title="交互手势"
+          value={gestureSummary}
+          onClick={() => setSettingsSubPage('gestures')}
+        />
+      </div>
+
+      {/* Group 3: 数据与网络 */}
+      <div className="sys-group" data-testid="settings-group-network">
+        <SysNavRow
+          icon={<IconCloud size={16} />}
+          tone="cyan"
+          title="同步与容灾"
+          value={syncNodeSummary}
+          onClick={() => setSettingsSubPage('syncNodes')}
+        />
+        <SysNavRow
+          icon={<IconDatabase size={16} />}
+          tone="amber"
+          title="存储与缓存"
+          value={formatBytesMb(cacheStats.audioBytes)}
+          onClick={() => setSettingsSubPage('storage')}
+        />
+      </div>
+
+      {/* Group 4: 系统 */}
+      <div className="sys-group" data-testid="settings-group-system">
+        <SysNavRow
+          icon={<IconRefresh size={16} />}
+          tone="slate"
+          title="关于与更新"
+          value={updateInfo?.hasUpdate ? '有新版本' : `v${APP_VERSION}`}
+          valueAccent={Boolean(updateInfo?.hasUpdate)}
+          onClick={() => setSettingsSubPage('updates')}
+        />
+      </div>
+
+      <button
+        type="button"
+        className="version-footer"
+        data-testid="version-footer"
+        onClick={onVersionTap}
+      >
+        CPlayer Native · v{APP_VERSION}
+      </button>
+
+      {developerCard}
     </div>
   );
 }

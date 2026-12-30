@@ -7,6 +7,7 @@ import {
   resolveSnapTab,
   RollingVelocity,
   rubberBand,
+  stepDragFollow,
   stepSpring,
 } from '../engine/dockPhysics';
 
@@ -19,7 +20,6 @@ describe('Draggable Bottom Dock & Sheet Physics', () => {
       dx: 10,
       slotWidth: 100,
       pointerRelX: 185, // off-center grab!
-      dragBlend: 0.4,
       maxIndex: 2,
     });
     expect(pos).toBeCloseTo(1.1, 4);
@@ -100,5 +100,110 @@ describe('Draggable Bottom Dock & Sheet Physics', () => {
     expect(resolveSheetDetent(493, 0, 175, 777, true)).toBe('half');
     // Tiny accidental 40px pull (offsetY=653) stays closed
     expect(resolveSheetDetent(653, 0, 175, 777, true)).toBe('closed');
+  });
+
+  // Regression tests for real-device non-active tab drag & coordinate bugs
+  it('non-active tab press glides smoothly under fingertip and locks 1:1', () => {
+    // Active tab is 0, user presses left side of Tab 1 (relX=115 on 100px slot -> fingerSlot=0.65)
+    const fingerSlot = computeCapsuleDragPos({
+      grabbedActive: false,
+      startPos: 0,
+      dx: 0,
+      slotWidth: 100,
+      pointerRelX: 115,
+      maxIndex: 2,
+    });
+    expect(fingerSlot).toBeCloseTo(0.65, 4);
+
+    let pos = 0;
+    let locked = false;
+    let prevPos = pos;
+    for (let frame = 0; frame < 20; frame++) {
+      const next = stepDragFollow(pos, fingerSlot, 1 / 60, 26);
+      expect(next.pos).toBeGreaterThanOrEqual(prevPos);
+      expect(next.pos).toBeLessThanOrEqual(fingerSlot);
+      pos = next.pos;
+      prevPos = pos;
+      if (next.locked) {
+        locked = true;
+        break;
+      }
+    }
+    expect(locked).toBe(true);
+    expect(pos).toBeCloseTo(fingerSlot, 5);
+  });
+
+  it('dragging LEFT from non-active tab monotonically decreases pos and never moves right', () => {
+    // User is on Tab 0, touches Tab 1 left side (startRelX=115), then drags LEFT toward Tab 0
+    const startRelX = 115;
+    const relXs = [115, 108, 100, 90, 75, 60, 50];
+    const positions = relXs.map((relX) =>
+      computeCapsuleDragPos({
+        grabbedActive: false,
+        startPos: 0,
+        dx: relX - startRelX, // negative dx!
+        slotWidth: 100,
+        pointerRelX: relX,
+        maxIndex: 2,
+      }),
+    );
+
+    expect(positions[0]).toBeCloseTo(0.65, 4);
+    expect(positions[positions.length - 1]).toBeCloseTo(0, 4);
+    for (let i = 1; i < positions.length; i++) {
+      expect(positions[i]).toBeLessThan(positions[i - 1]);
+    }
+  });
+
+  it('dragging RIGHT across original touchdown X (dx: negative -> 0 -> positive) is 100% monotonic and linear', () => {
+    // User started on Tab 0, touched Tab 1 left side at startRelX=115, dragged to Tab 0 (relX=50),
+    // then dragged RIGHT back across relX=115 (dx=0!) and +28px past it (relX=143) to Tab 1 center (150)
+    const startRelX = 115;
+    const samples = [50, 75, 100, 110, 115, 120, 143, 150, 200];
+    const positions = samples.map((relX) =>
+      computeCapsuleDragPos({
+        grabbedActive: false,
+        startPos: 0,
+        dx: relX - startRelX,
+        slotWidth: 100,
+        pointerRelX: relX,
+        maxIndex: 2,
+      }),
+    );
+
+    // Strictly monotonic — NEVER collapses back toward 0 when dx crosses 0 at relX=115!
+    for (let i = 1; i < positions.length; i++) {
+      expect(positions[i]).toBeGreaterThan(positions[i - 1]);
+    }
+    const atOrigin = positions[samples.indexOf(115)];
+    const atPlus28 = positions[samples.indexOf(143)];
+    expect(atOrigin).toBeCloseTo(0.65, 4);
+    // Moving +28px right of touchdown advances by exactly 0.28 slots (never blasting 0% -> 100%)
+    expect(atPlus28 - atOrigin).toBeCloseTo(0.28, 4);
+    expect(atPlus28).toBeCloseTo(0.93, 4);
+  });
+
+  it('small 5px wobble on active Tab 1 moves pos by only 5% and snaps cleanly back to Tab 1', () => {
+    const posRight = computeCapsuleDragPos({
+      grabbedActive: true,
+      startPos: 1,
+      dx: 5,
+      slotWidth: 100,
+      pointerRelX: 155,
+      maxIndex: 2,
+    });
+    const posLeft = computeCapsuleDragPos({
+      grabbedActive: true,
+      startPos: 1,
+      dx: -5,
+      slotWidth: 100,
+      pointerRelX: 145,
+      maxIndex: 2,
+    });
+
+    expect(posRight).toBeCloseTo(1.05, 4);
+    expect(posLeft).toBeCloseTo(0.95, 4);
+    expect(resolveSnapTab(posRight, 0, 2)).toBe(1);
+    expect(resolveSnapTab(posLeft, 0, 2)).toBe(1);
   });
 });

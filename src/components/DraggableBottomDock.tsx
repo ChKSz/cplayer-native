@@ -5,6 +5,8 @@ import {
   computePanelRubberBand,
   resolveSnapTab,
   RollingVelocity,
+  rubberBand,
+  stepDragFollow,
   stepSpring,
 } from '../engine/dockPhysics';
 import { triggerHaptic } from '../services/transport';
@@ -109,6 +111,8 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     pos: activeTab,
     vel: 0,
     target: activeTab,
+    dragTarget: null as number | null,
+    dragLocked: false,
     press: 0,
     pressTarget: 0,
     panelShift: 0,
@@ -209,6 +213,34 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
           return;
         }
       } else {
+        if (p.dragTarget !== null) {
+          const sampleNow = performance.now();
+          if (!p.dragLocked) {
+            const followed = stepDragFollow(p.pos, p.dragTarget, dt, 26);
+            p.pos = followed.pos;
+            p.dragLocked = followed.locked;
+            if (navGestureRef.current) {
+              navGestureRef.current.velTracker.push(p.pos, sampleNow);
+              p.vel = navGestureRef.current.velTracker.getVelocity();
+            } else {
+              p.vel = followed.vel;
+            }
+          } else {
+            p.pos = p.dragTarget;
+            if (navGestureRef.current) {
+              navGestureRef.current.velTracker.push(p.pos, sampleNow);
+              p.vel = navGestureRef.current.velTracker.getVelocity();
+            }
+          }
+        } else if (!p.dragLocked) {
+          // Pull-up queue gesture (axis === 'y'): smoothly spring pill & panel back to activeTab
+          p.panelShift += (p.panelTarget - p.panelShift) * (1 - Math.exp(-dt * 14));
+          if (Math.abs(p.panelShift) < 0.05) p.panelShift = 0;
+
+          const res = stepSpring(p.pos, p.vel, p.target, dt, 340, 29);
+          p.pos = res.pos;
+          p.vel = res.vel;
+        }
         applyDOM(p.pos, p.press, p.vel, p.panelShift);
       }
 
@@ -242,6 +274,7 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     id: number;
     startX: number;
     startY: number;
+    originLeft: number;
     slotW: number;
     totalW: number;
     startPos: number;
@@ -260,8 +293,13 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     el.setPointerCapture(e.pointerId);
 
     const rect = el.getBoundingClientRect();
-    const slotW = (rect.width - 8) / TABS.length;
-    const relX = e.clientX - rect.left - 4;
+    const curScale = 1 + 0.025 * phys.current.press;
+    const unscaledW = el.offsetWidth || rect.width / curScale;
+    const centerX = rect.left + rect.width / 2 - phys.current.panelShift;
+    const originLeft = centerX - unscaledW / 2;
+    const rawSlotW = (unscaledW - 8) / TABS.length;
+    const slotW = rawSlotW > 0 ? rawSlotW : phys.current.slotW;
+    const relX = e.clientX - originLeft - 4;
     const tappedTab = Math.max(0, Math.min(MAX_TAB, Math.floor(relX / slotW)));
     const grabbedActive = Math.abs(phys.current.pos - tappedTab) < 0.55;
 
@@ -273,6 +311,15 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     phys.current.pressTarget = 1;
     phys.current.lastHapticTab = Math.round(Math.max(0, Math.min(MAX_TAB, phys.current.pos)));
 
+    if (grabbedActive) {
+      phys.current.dragTarget = null;
+      phys.current.dragLocked = true;
+    } else {
+      const initialTarget = rubberBand(relX / slotW - 0.5, 0, MAX_TAB, 0.16);
+      phys.current.dragTarget = initialTarget;
+      phys.current.dragLocked = false;
+    }
+
     const longPressTimer =
       tappedTab === 2
         ? setTimeout(() => {
@@ -283,6 +330,8 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
             void triggerHaptic('medium');
             usePlayerStore.getState().focusSearchPage();
             phys.current.isDragging = false;
+            phys.current.dragTarget = null;
+            phys.current.dragLocked = false;
             phys.current.pressTarget = 0;
             phys.current.panelTarget = 0;
             phys.current.target = 2;
@@ -296,8 +345,9 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
       id: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
+      originLeft,
       slotW,
-      totalW: rect.width,
+      totalW: unscaledW,
       startPos: phys.current.pos,
       grabbedActive,
       tappedTab,
@@ -334,28 +384,38 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
       g.axis = dy < -10 && Math.abs(dy) > Math.abs(dx) * 1.25 ? 'y' : 'x';
       if (g.axis === 'y') {
         phys.current.pressTarget = 0;
+        phys.current.dragTarget = null;
+        phys.current.dragLocked = false;
+        phys.current.panelTarget = 0;
+        phys.current.target = activeTab;
         sheetHooks.beginExternalDrag('queue', e.clientY);
       }
     }
 
     if (g.axis === 'x') {
-      const rect = el.getBoundingClientRect();
-      const relX = e.clientX - rect.left - 4;
-      const dragBlend = Math.min(1, Math.abs(dx) / 28);
-      const nextPos = computeCapsuleDragPos({
+      const relX = e.clientX - g.originLeft - 4;
+      const nextTarget = computeCapsuleDragPos({
         grabbedActive: g.grabbedActive,
         startPos: g.startPos,
         dx,
         slotWidth: g.slotW,
         pointerRelX: relX,
-        dragBlend,
         maxIndex: MAX_TAB,
       });
 
-      g.velTracker.push(nextPos, performance.now());
-      phys.current.pos = nextPos;
-      phys.current.vel = g.velTracker.getVelocity();
-      phys.current.panelShift = computePanelRubberBand(dx, g.totalW, 4.5);
+      if (g.grabbedActive || phys.current.dragLocked) {
+        phys.current.pos = nextTarget;
+        phys.current.dragTarget = nextTarget;
+        g.velTracker.push(nextTarget, performance.now());
+        phys.current.vel = g.velTracker.getVelocity();
+      } else {
+        phys.current.dragTarget = nextTarget;
+      }
+      phys.current.panelShift = computePanelRubberBand(
+        (nextTarget - activeTab) * g.slotW,
+        g.totalW,
+        3.5,
+      );
     } else if (g.axis === 'y') {
       sheetHooks.moveExternalDrag(e.clientY);
     }
@@ -376,6 +436,8 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     }
 
     phys.current.isDragging = false;
+    phys.current.dragTarget = null;
+    phys.current.dragLocked = false;
     phys.current.pressTarget = 0;
     phys.current.panelTarget = 0;
     el.classList.remove('dragging');

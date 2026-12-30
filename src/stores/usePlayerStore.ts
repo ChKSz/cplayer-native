@@ -86,6 +86,17 @@ export type ActiveSheetType =
   | 'confirmClearHistory'
   | 'appUpdate';
 
+export type SettingsSubPage =
+  | 'appearance'
+  | 'playback'
+  | 'sleep'
+  | 'lyrics'
+  | 'gestures'
+  | 'syncNodes'
+  | 'storage'
+  | 'updates'
+  | null;
+
 export interface ToastAction {
   label: string;
   onAction: () => void;
@@ -231,6 +242,7 @@ export interface PlayerStoreState {
   activeTab: number; // 0: Player, 1: Playlist, 2: Search
   showLyrics: boolean;
   activeSheet: ActiveSheetType;
+  settingsSubPage: SettingsSubPage;
   sheetTrackTarget: Track | null;
   batchTracksTarget: Track[];
   searchFocusSeq: number;
@@ -314,6 +326,7 @@ export interface PlayerStoreState {
   setActiveTab: (tab: number) => void;
   focusSearchPage: () => void;
   setShowLyrics: (show: boolean) => void;
+  setSettingsSubPage: (sub: SettingsSubPage) => void;
   openSheet: (type: ActiveSheetType, track?: Track | null) => void;
   openBatchAddSheet: (tracks: Track[]) => void;
   closeSheet: () => void;
@@ -455,7 +468,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       activeCloudPlaylistId: null, activeNeteasePlaylistId: null, loadingPlaylist: false,
       cloudPlaylists: [], playlistCovers: {}, pendingAddCount: 0, favoritePlaylistId: null,
       favoriteTrackIds: [], savedCloudTrackIds: [], cloudTrackPlaylistMap: {},
-      sheetTrackTarget: null, batchTracksTarget: [], activeSheet: null, fluidPalette: DEFAULT_FLUID_PALETTE,
+      sheetTrackTarget: null, batchTracksTarget: [], activeSheet: null, settingsSubPage: null, fluidPalette: DEFAULT_FLUID_PALETTE,
     });
   };
   const clearWebSleepTimers = () => {
@@ -939,6 +952,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     activeTab: 0,
     showLyrics: false,
     activeSheet: null,
+    settingsSubPage: null,
     sheetTrackTarget: null,
     batchTracksTarget: [],
     searchFocusSeq: 0,
@@ -1186,6 +1200,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         searchFocusSeq: s.searchFocusSeq + 1,
       })),
     setShowLyrics: (showLyrics) => set({ showLyrics }),
+    setSettingsSubPage: (settingsSubPage) => set({ settingsSubPage }),
     openSheet: (activeSheet, track = null) => {
       if (activeSheet === 'settings' || activeSheet === 'quality') {
         get().refreshNetworkStatus();
@@ -1193,13 +1208,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (activeSheet === 'addToPlaylist') {
         void preloadFavoritesDetailIfNeeded();
       }
-      set({ activeSheet, sheetTrackTarget: track });
+      set({
+        activeSheet,
+        sheetTrackTarget: track,
+        ...(activeSheet !== 'settings' ? { settingsSubPage: null } : {}),
+      });
     },
     openBatchAddSheet: (tracks) => {
       if (!tracks.length) return;
-      set({ activeSheet: 'batchAdd', batchTracksTarget: tracks });
+      set({ activeSheet: 'batchAdd', settingsSubPage: null, batchTracksTarget: tracks });
     },
-    closeSheet: () => set({ activeSheet: null, sheetTrackTarget: null, batchTracksTarget: [] }),
+    closeSheet: () =>
+      set({ activeSheet: null, settingsSubPage: null, sheetTrackTarget: null, batchTracksTarget: [] }),
 
     showToast: (msg, opts) => {
       const action =

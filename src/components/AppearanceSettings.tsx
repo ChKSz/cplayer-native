@@ -7,53 +7,38 @@ import {
 } from '../stores/appearance';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
+export const PLAYER_STYLE_LABELS: Record<PlayerStyle, string> = {
+  vinyl: '经典黑胶',
+  immersive: '沉浸封面',
+  minimal: '极简模式',
+  cassette: '磁带模式',
+};
+
+export const BG_MODE_LABELS: Record<BackgroundMode, string> = {
+  dynamic: '流体渐变',
+  static: '封面取色',
+  blur: '模糊封面',
+  custom: '自定义',
+  oled: 'OLED 黑',
+};
+
 const playerStyles: [PlayerStyle, string][] = [
-  ['vinyl', '经典黑胶'],
-  ['immersive', '沉浸封面'],
-  ['minimal', '极简模式'],
-  ['cassette', '磁带模式'],
+  ['vinyl', PLAYER_STYLE_LABELS.vinyl],
+  ['immersive', PLAYER_STYLE_LABELS.immersive],
+  ['minimal', PLAYER_STYLE_LABELS.minimal],
+  ['cassette', PLAYER_STYLE_LABELS.cassette],
 ];
 
 const bgModes: [BackgroundMode, string][] = [
-  ['dynamic', '流体渐变'],
-  ['static', '封面取色'],
-  ['blur', '模糊封面'],
-  ['custom', '自定义'],
-  ['oled', 'OLED 黑'],
+  ['dynamic', BG_MODE_LABELS.dynamic],
+  ['static', BG_MODE_LABELS.static],
+  ['blur', BG_MODE_LABELS.blur],
+  ['custom', BG_MODE_LABELS.custom],
+  ['oled', BG_MODE_LABELS.oled],
 ];
 
-function Switch({
-  title,
-  hint,
-  checked,
-  change,
-}: {
-  title: string;
-  hint: string;
-  checked: boolean;
-  change: (value: boolean) => void;
-}) {
-  return (
-    <button
-      className="pref-row tap-soft"
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => change(!checked)}
-    >
-      <span className="pref-text">
-        <span className="pref-title">{title}</span>
-        <span className="pref-sub">{hint}</span>
-      </span>
-      <span className={`toggle-switch ${checked ? 'on' : ''}`}>
-        <span className="toggle-thumb" />
-      </span>
-    </button>
-  );
-}
-
-export function AppearanceSettings() {
-  const mode = useAppearance((s) => s.mode);
+export function AppearanceSettings({ mode: panelMode = 'visuals' }: { mode?: 'visuals' | 'all' }) {
+  const bgMode = useAppearance((s) => s.mode);
   const playerStyle = useAppearance((s) => s.playerStyle);
   const doubleTap = useAppearance((s) => s.doubleTap);
   const longPress = useAppearance((s) => s.longPress);
@@ -86,118 +71,154 @@ export function AppearanceSettings() {
   };
 
   return (
-    <>
-      <div className="pref-title appearance-section-title">播放页风格</div>
-      <div className="appearance-choices style-grid" role="group" aria-label="播放页风格">
-        {playerStyles.map(([value, label]) => (
-          <button
-            type="button"
-            className="tap-soft"
-            key={value}
-            aria-pressed={playerStyle === value}
-            onClick={() => useAppearance.setState({ playerStyle: value })}
-          >
-            <span className={`style-preview ${value}`} aria-hidden="true">
-              {value === 'minimal' && (
-                <>
-                  <i className="sp-mini-cover" />
-                  <i className="sp-mini-line" />
-                  <i className="sp-mini-line active" />
-                  <i className="sp-mini-line" />
-                </>
-              )}
-              {value === 'cassette' && (
-                <>
-                  <i className="sp-cas-label" />
-                  <i className="sp-cas-win">
-                    <b />
-                    <b />
-                  </i>
-                </>
-              )}
-            </span>
-            <span>{label}</span>
-          </button>
-        ))}
+    <div className="form-stack" style={{ gap: 14 }}>
+      <div className="sys-section">
+        <div className="sys-section-label">播放页风格</div>
+        <div className="sys-group sys-group-pad">
+          <div className="appearance-choices style-grid" role="group" aria-label="播放页风格">
+            {playerStyles.map(([value, label]) => (
+              <button
+                type="button"
+                className="tap-soft"
+                key={value}
+                aria-pressed={playerStyle === value}
+                onClick={() => useAppearance.setState({ playerStyle: value })}
+              >
+                <span className={`style-preview ${value}`} aria-hidden="true">
+                  {value === 'minimal' && (
+                    <>
+                      <i className="sp-mini-cover" />
+                      <i className="sp-mini-line" />
+                      <i className="sp-mini-line active" />
+                      <i className="sp-mini-line" />
+                    </>
+                  )}
+                  {value === 'cassette' && (
+                    <>
+                      <i className="sp-cas-label" />
+                      <i className="sp-cas-win">
+                        <b />
+                        <b />
+                      </i>
+                    </>
+                  )}
+                </span>
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
-      <div className="pref-title appearance-section-title">播放背景</div>
-      <div className="appearance-choices bg-grid" role="group" aria-label="播放背景">
-        {bgModes.map(([value, label]) => (
-          <button
-            type="button"
-            className="tap-soft"
-            key={value}
-            aria-pressed={mode === value}
-            onClick={() => useAppearance.setState({ mode: value })}
-          >
-            <span
-              className={`appearance-swatch ${value}`}
-              style={
-                value === 'custom' && customWallpaper
-                  ? {
-                      backgroundImage: `url(${customWallpaper})`,
-                      backgroundSize: 'cover',
-                      backgroundPosition: 'center',
-                    }
-                  : undefined
-              }
-            />
-            <span>{label}</span>
-          </button>
-        ))}
-      </div>
+      <div className="sys-section">
+        <div className="sys-section-label">背景模式</div>
+        <div className="sys-group sys-group-pad">
+          <div className="appearance-choices bg-grid" role="group" aria-label="播放背景">
+            {bgModes.map(([value, label]) => (
+              <button
+                type="button"
+                className="tap-soft"
+                key={value}
+                aria-pressed={bgMode === value}
+                onClick={() => useAppearance.setState({ mode: value })}
+              >
+                <span
+                  className={`appearance-swatch ${value}`}
+                  style={
+                    value === 'custom' && customWallpaper
+                      ? {
+                          backgroundImage: `url(${customWallpaper})`,
+                          backgroundSize: 'cover',
+                          backgroundPosition: 'center',
+                        }
+                      : undefined
+                  }
+                />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
 
-      {mode === 'custom' && (
-        <div className="wallpaper-actions-row">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(e) => void onWallpaperPicked(e)}
-          />
-          <button
-            type="button"
-            className="secondary-btn tap wallpaper-pick-btn"
-            onClick={() => fileInputRef.current?.click()}
-          >
-            选择自定义壁纸
-          </button>
-          {customWallpaper && (
-            <button
-              type="button"
-              className="danger-btn tap wallpaper-clear-btn"
-              onClick={() => {
-                void clearCustomWallpaper().then(() => showToast('已清除自定义壁纸'));
-              }}
-            >
-              清除壁纸
-            </button>
+          {bgMode === 'custom' && (
+            <div className="wallpaper-actions-row" style={{ marginTop: 10 }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={(e) => void onWallpaperPicked(e)}
+              />
+              <button
+                type="button"
+                className="secondary-btn tap wallpaper-pick-btn"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                选择自定义壁纸
+              </button>
+              {customWallpaper && (
+                <button
+                  type="button"
+                  className="danger-btn tap wallpaper-clear-btn"
+                  onClick={() => {
+                    void clearCustomWallpaper().then(() => showToast('已清除自定义壁纸'));
+                  }}
+                >
+                  清除
+                </button>
+              )}
+            </div>
           )}
+        </div>
+      </div>
+
+      {bgMode === 'dynamic' && (
+        <div className="sys-group">
+          <button
+            className="sys-row tap-soft"
+            type="button"
+            role="switch"
+            aria-checked={powerSave}
+            onClick={() => setPreference('fluidPowerSave', !powerSave)}
+          >
+            <span className="sys-row-title">流体省电模式</span>
+            <span className="sys-row-right">
+              <span className="sys-value">30 fps</span>
+              <span className={`toggle-switch ${powerSave ? 'on' : ''}`}>
+                <span className="toggle-thumb" />
+              </span>
+            </span>
+          </button>
         </div>
       )}
 
-      {mode === 'dynamic' && (
-        <Switch
-          title="流体省电模式"
-          hint="降低渲染分辨率，限制到 30 帧"
-          checked={powerSave}
-          change={(v) => setPreference('fluidPowerSave', v)}
-        />
+      {panelMode === 'all' && (
+        <div className="sys-group">
+          <button
+            className="sys-row tap-soft"
+            type="button"
+            role="switch"
+            aria-checked={doubleTap}
+            onClick={() => useAppearance.setState({ doubleTap: !doubleTap })}
+          >
+            <span className="sys-row-title">双击舞台快捷收藏</span>
+            <span className={`toggle-switch ${doubleTap ? 'on' : ''}`}>
+              <span className="toggle-thumb" />
+            </span>
+          </button>
+          <button
+            className="sys-row tap-soft"
+            type="button"
+            role="switch"
+            aria-checked={longPress}
+            onClick={() => useAppearance.setState({ longPress: !longPress })}
+          >
+            <span className="sys-row-title">长按舞台管理歌单</span>
+            <span className={`toggle-switch ${longPress ? 'on' : ''}`}>
+              <span className="toggle-thumb" />
+            </span>
+          </button>
+        </div>
       )}
-      <Switch
-        title="双击唱片快捷收藏"
-        hint="喜欢或取消喜欢 · 单击仍可看歌词"
-        checked={doubleTap}
-        change={(v) => useAppearance.setState({ doubleTap: v })}
-      />
-      <Switch
-        title="长按唱片管理歌单"
-        hint="选择歌单或新建并存入"
-        checked={longPress}
-        change={(v) => useAppearance.setState({ longPress: v })}
-      />
-    </>
+    </div>
   );
 }
