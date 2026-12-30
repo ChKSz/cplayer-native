@@ -25,6 +25,7 @@ export interface CPlayerNativeHttpApi {
     rejectRedirects: boolean,
   ): void;
   abort(reqId: string): void;
+  resolveRedirect?(reqId: string, url: string): void;
 }
 
 export interface NativeHttpCallbacks {
@@ -200,6 +201,119 @@ export async function nativeFetch(input: RequestInfo | URL, init: RequestInit = 
   });
 
   return buildFetchResponse(result);
+}
+
+const SHORT_LINK_ALLOWED_HOSTS = new Set([
+  'c6.y.qq.com',
+  'y.qq.com',
+  'i.y.qq.com',
+  '163cn.tv',
+]);
+
+function sanitizeShortLinkUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!SHORT_LINK_ALLOWED_HOSTS.has(host)) return null;
+    if (parsed.username || parsed.password || parsed.port) return null;
+    if (parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveShortLinkRedirect(
+  url: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (signal?.aborted) {
+    throw new DOMException('操作已取消', 'AbortError');
+  }
+
+  const safeUrl = sanitizeShortLinkUrl(url);
+  if (!safeUrl) {
+    return null;
+  }
+
+  const nativeHttp = getNativeHttpApi();
+  if (nativeHttp && typeof nativeHttp.resolveRedirect === 'function') {
+    ensureNativeHttpCallbacks();
+    const reqId = `redir_${++reqSeq}`;
+
+    try {
+      const result = await new Promise<ApiFetchResult>((resolve, reject) => {
+        const onAbort = () => {
+          const entry = pendingHttpRequests.get(reqId);
+          if (!entry) return;
+          pendingHttpRequests.delete(reqId);
+          entry.cleanup();
+          try {
+            nativeHttp.abort(reqId);
+          } catch {
+            // Ignore abort bridge errors
+          }
+          entry.reject(new DOMException('操作已取消', 'AbortError'));
+        };
+
+        const cleanup = () => {
+          signal?.removeEventListener('abort', onAbort);
+        };
+
+        pendingHttpRequests.set(reqId, { resolve, reject, cleanup });
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        try {
+          nativeHttp.resolveRedirect!(reqId, safeUrl);
+        } catch (err) {
+          const entry = pendingHttpRequests.get(reqId);
+          if (entry) {
+            pendingHttpRequests.delete(reqId);
+            entry.cleanup();
+            entry.reject(err instanceof Error ? err : new Error(String(err || '短链接解析失败')));
+          }
+        }
+      });
+
+      const expanded = result.body?.trim();
+      return expanded || null;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      return null;
+    }
+  }
+
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const invokePromise = invoke<string>('resolve_redirect', { url: safeUrl });
+
+      const expanded = await new Promise<string>((resolve, reject) => {
+        const onAbort = () => reject(new DOMException('操作已取消', 'AbortError'));
+        signal?.addEventListener('abort', onAbort, { once: true });
+        invokePromise.then(
+          (val) => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(val);
+          },
+          (err) => {
+            signal?.removeEventListener('abort', onAbort);
+            reject(new Error(typeof err === 'string' ? err : err?.message || '短链接解析失败'));
+          },
+        );
+      });
+
+      return expanded.trim() || null;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      return null;
+    }
+  }
+
+  return null;
 }
 
 export async function triggerHaptic(style: 'selection' | 'light' | 'medium' = 'selection'): Promise<void> {

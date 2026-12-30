@@ -1,8 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import './styles/app.css';
 import { App } from './App';
 import { usePlayerStore } from './stores/usePlayerStore';
-import './styles/app.css';
 
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__CPLAYER_STORE__ = usePlayerStore;

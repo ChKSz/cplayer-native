@@ -32,6 +32,16 @@ export interface Track {
   source?: string;
 }
 
+export interface AudioStreamInfo {
+  format?: string | null;       // Container/codec from API or ExoPlayer, e.g. 'FLAC', 'MP3', 'AAC'
+  mimeType?: string | null;     // e.g. 'audio/flac', 'audio/mpeg'
+  sampleRate?: number | null;   // Hz from ExoPlayer (e.g. 44100, 96000)
+  bitDepth?: number | null;     // bits from ExoPlayer pcmEncoding (e.g. 16, 24, 32)
+  channelCount?: number | null; // channels from ExoPlayer (e.g. 2)
+  bitrate?: number | null;      // bps from ExoPlayer or API br
+  fileSize?: number | null;     // bytes from API size
+}
+
 export interface SongPlaybackData {
   id: string | number;
   url: string;
@@ -44,6 +54,8 @@ export interface SongPlaybackData {
   requestedLevel: QualityLevel | null;
   level: string | null;
   br: number | null;
+  format?: string | null;
+  fileSize?: number | null;
   qualityText?: string;
   qqNative?: boolean;
 }

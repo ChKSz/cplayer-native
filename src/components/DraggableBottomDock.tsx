@@ -230,6 +230,10 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     window.addEventListener('resize', syncLayout);
     return () => {
       window.removeEventListener('resize', syncLayout);
+      if (navGestureRef.current?.longPressTimer) {
+        clearTimeout(navGestureRef.current.longPressTimer);
+        navGestureRef.current.longPressTimer = null;
+      }
       stopAnim();
     };
   }, []);
@@ -246,6 +250,8 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     axis: 'x' | 'y' | null;
     moved: boolean;
     velTracker: RollingVelocity;
+    longPressTimer: ReturnType<typeof setTimeout> | null;
+    longPressed: boolean;
   } | null>(null);
 
   const onCapsulePointerDown = (e: React.PointerEvent<HTMLElement>) => {
@@ -267,6 +273,25 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     phys.current.pressTarget = 1;
     phys.current.lastHapticTab = Math.round(Math.max(0, Math.min(MAX_TAB, phys.current.pos)));
 
+    const longPressTimer =
+      tappedTab === 2
+        ? setTimeout(() => {
+            const g = navGestureRef.current;
+            if (!g || g.moved || g.axis !== null) return;
+            g.longPressTimer = null;
+            g.longPressed = true;
+            void triggerHaptic('medium');
+            usePlayerStore.getState().focusSearchPage();
+            phys.current.isDragging = false;
+            phys.current.pressTarget = 0;
+            phys.current.panelTarget = 0;
+            phys.current.target = 2;
+            phys.current.vel = 0;
+            capsuleRef.current?.classList.remove('dragging');
+            ensureAnimLoop();
+          }, 420)
+        : null;
+
     navGestureRef.current = {
       id: e.pointerId,
       startX: e.clientX,
@@ -279,6 +304,8 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
       axis: null,
       moved: false,
       velTracker,
+      longPressTimer,
+      longPressed: false,
     };
     el.classList.add('dragging');
     ensureAnimLoop();
@@ -287,14 +314,23 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
   const onCapsulePointerMove = (e: React.PointerEvent<HTMLElement>) => {
     const g = navGestureRef.current;
     const el = capsuleRef.current;
-    if (!g || !el || e.pointerId !== g.id) return;
+    if (!g || !el || e.pointerId !== g.id || g.longPressed) return;
 
     const dx = e.clientX - g.startX;
     const dy = e.clientY - g.startY;
     const dist = Math.hypot(dx, dy);
 
+    if (dist > 10 && g.longPressTimer) {
+      clearTimeout(g.longPressTimer);
+      g.longPressTimer = null;
+    }
+
     if (!g.axis && dist > 7) {
       g.moved = true;
+      if (g.longPressTimer) {
+        clearTimeout(g.longPressTimer);
+        g.longPressTimer = null;
+      }
       g.axis = dy < -10 && Math.abs(dy) > Math.abs(dx) * 1.25 ? 'y' : 'x';
       if (g.axis === 'y') {
         phys.current.pressTarget = 0;
@@ -329,7 +365,16 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
     const g = navGestureRef.current;
     const el = capsuleRef.current;
     if (!g || !el || e.pointerId !== g.id) return;
+    if (g.longPressTimer) {
+      clearTimeout(g.longPressTimer);
+      g.longPressTimer = null;
+    }
     navGestureRef.current = null;
+
+    if (g.longPressed) {
+      return;
+    }
+
     phys.current.isDragging = false;
     phys.current.pressTarget = 0;
     phys.current.panelTarget = 0;
@@ -414,6 +459,7 @@ export function DraggableBottomDock({ onVisualProgress, sheetHooks }: DraggableB
         onPointerMove={onCapsulePointerMove}
         onPointerUp={(e) => finishCapsuleGesture(e, false)}
         onPointerCancel={(e) => finishCapsuleGesture(e, true)}
+        onContextMenu={(e) => e.preventDefault()}
       >
         {/* Frosted glass background & dual-peak bevel highlight */}
         <div className="nav-capsule-bg" aria-hidden="true" />

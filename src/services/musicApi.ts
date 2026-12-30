@@ -1,4 +1,5 @@
 import { PlayerAuth } from './playerAuth';
+import { resolveShortLinkRedirect } from './transport';
 import {
   QUALITY_OPTIONS,
   QQ_SIZES,
@@ -46,6 +47,46 @@ const QQ_LABELS: Record<string, string> = {
   '128k': '标准 128K', '320k': 'HQ 320K', flac: '无损 FLAC', hires: 'Hi-Res FLAC', master: '超清母带 FLAC',
 };
 
+export function inferFormatFromUrl(url: string): string | null {
+  if (!url) return null;
+  let pathname = url;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    pathname = url.split(/[?#]/)[0] || '';
+  }
+  const lower = pathname.toLowerCase();
+  if (lower.endsWith('.flac')) return 'FLAC';
+  if (lower.endsWith('.mp3')) return 'MP3';
+  if (lower.endsWith('.m4a')) return 'M4A';
+  if (lower.endsWith('.ogg')) return 'OGG';
+  if (lower.endsWith('.wav')) return 'WAV';
+  return null;
+}
+
+export function extractQqShortLink(input: string): string | null {
+  const match = input.match(/https?:\/\/c6\.y\.qq\.com\/[^\s"'<>，。！？；、【】（）]+/i);
+  if (!match) return null;
+  const raw = match[0].replace(/[),.;!\]]+$/, '');
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.hostname.toLowerCase() !== 'c6.y.qq.com' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port
+    ) {
+      return null;
+    }
+    if (parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 export function qqPlaylistId(input: string): string | null {
   let id = input.trim();
   if (!/^\d+$/.test(id)) {
@@ -64,7 +105,8 @@ export function qqPlaylistId(input: string): string | null {
 export class MusicService {
   public auth: PlayerAuth;
   public baseUrl: string;
-  public quality: QualityLevel;
+  public qualities: Record<MusicSource, QualityLevel>;
+  public mobileQualities: Record<MusicSource, QualityLevel>;
   private sourceLyricCache = new Map<string, string>();
   private covers = new Map<string, string>();
 
@@ -96,8 +138,19 @@ export class MusicService {
   constructor(auth?: PlayerAuth) {
     this.auth = auth || new PlayerAuth();
     this.baseUrl = (localStorage.getItem('cp_api_base') || API_BASE_DEFAULT).replace(/\/$/, '');
-    const savedQ = localStorage.getItem('cp_quality');
-    this.quality = savedQ && QUALITY_LEVELS.has(savedQ) ? (savedQ as QualityLevel) : 'auto';
+    const legacy = localStorage.getItem('cp_quality');
+    const read = (source: MusicSource): QualityLevel => {
+      const saved = localStorage.getItem(`cp_quality_${source}`) ?? (source === 'kg' ? null : legacy);
+      const q = saved && QUALITY_LEVELS.has(saved) ? saved as QualityLevel : 'auto';
+      return source === 'wy' ? q : qqPreference(q);
+    };
+    this.qualities = { wy: read('wy'), qq: read('qq'), kg: read('kg') };
+    const readMobile = (source: MusicSource): QualityLevel => {
+      const saved = localStorage.getItem(`cp_mobile_quality_${source}`);
+      const q = saved && QUALITY_LEVELS.has(saved) ? saved as QualityLevel : 'exhigh';
+      return source === 'wy' ? q : qqPreference(q);
+    };
+    this.mobileQualities = { wy: readMobile('wy'), qq: readMobile('qq'), kg: readMobile('kg') };
   }
 
   public setBaseUrl(url: string): void {
@@ -107,10 +160,18 @@ export class MusicService {
     localStorage.setItem('cp_api_base', clean);
   }
 
-  public setQuality(q: QualityLevel): void {
+  public setQuality(q: QualityLevel, source: MusicSource): void {
     if (!QUALITY_LEVELS.has(q)) return;
-    this.quality = q;
-    localStorage.setItem('cp_quality', q);
+    const value = source === 'wy' ? q : qqPreference(q);
+    this.qualities = { ...this.qualities, [source]: value };
+    localStorage.setItem(`cp_quality_${source}`, value);
+  }
+
+  public setMobileQuality(q: QualityLevel, source: MusicSource): void {
+    if (!QUALITY_LEVELS.has(q)) return;
+    const value = source === 'wy' ? q : qqPreference(q);
+    this.mobileQualities = { ...this.mobileQualities, [source]: value };
+    localStorage.setItem(`cp_mobile_quality_${source}`, value);
   }
 
   public apiUrl(path: string, params: Record<string, string | number | undefined | null> = {}): string {
@@ -206,19 +267,24 @@ export class MusicService {
     signal?: AbortSignal,
   ): Promise<SongPlaybackData> {
     const source = songSourceOf(id);
-    if (source === 'qq') return this.getSongQQ(id, requestedLevel || this.quality, signal);
-    if (source === 'kg') return this.getSongKG(id, signal);
-
-    const level = resolveQualityLevel(requestedLevel || this.quality);
+    const level = resolveQualityLevel(requestedLevel || this.qualities[source]);
+    if (source === 'qq') return this.getSongQQ(id, level, signal);
+    if (source === 'kg') return this.getSongKG(id, level, signal);
     const url = this.apiUrl('/163_music', { id, level });
     const res = await this.auth.fetch(url, { signal });
     const json = await res.json();
     if (json.code === 200 && json.data) {
       const d = Array.isArray(json.data) ? json.data[0] : json.data;
       if (d?.url) {
+        const playUrl = String(d.url).replace(/^http:/, 'https:');
+        const format =
+          typeof d.type === 'string' && d.type.trim()
+            ? d.type.trim().toUpperCase()
+            : inferFormatFromUrl(playUrl);
+        const fileSize = Number(d.size) > 0 ? Number(d.size) : null;
         return {
           id: d.id ?? id,
-          url: String(d.url).replace(/^http:/, 'https:'),
+          url: playUrl,
           name: String(d.name || '未知歌曲'),
           artist: String(d.artist || '未知歌手'),
           cover: String(d.picUrl || '').replace(/^http:/, 'https:'),
@@ -226,6 +292,8 @@ export class MusicService {
           requestedLevel: level,
           level: d.level || null,
           br: d.br || d.bitrate || null,
+          format,
+          fileSize,
         };
       }
     }
@@ -257,9 +325,15 @@ export class MusicService {
 
     const meta = qqMetadata(d);
     this.rememberCover(mid, meta.cover);
+    const playUrl = String(d.url).replace(/^http:/, 'https:');
+    const format =
+      typeof d.format === 'string' && d.format.trim()
+        ? d.format.trim().toUpperCase()
+        : inferFormatFromUrl(playUrl);
+    const fileSize = Number(d.size) > 0 ? Number(d.size) : null;
     return {
       id: `qq:${mid}`,
-      url: String(d.url).replace(/^http:/, 'https:'),
+      url: playUrl,
       ...meta,
       cover: meta.cover || this.covers.get(mid) || '',
       qqNative: d.mid === mid && typeof d.singer === 'string' && typeof d.lrc === 'string' && !!actual &&
@@ -267,6 +341,8 @@ export class MusicService {
       requestedLevel,
       level: actual,
       br: actual === '128k' ? 128000 : actual === '320k' ? 320000 : null,
+      format,
+      fileSize,
       qualityText: actual ? QQ_LABELS[actual] : legacyLabel,
     };
   }
@@ -275,9 +351,10 @@ export class MusicService {
    * KuGou strictly prefers server-returned signed `d.streamUrl` + `d.streamExpiresAt`.
    * Do NOT concatenate unsigned `/kg_stream` relay URLs.
    */
-  private async getSongKG(id: string | number, signal?: AbortSignal): Promise<SongPlaybackData> {
+  private async getSongKG(id: string | number, level: Exclude<QualityLevel, 'auto'>, signal?: AbortSignal): Promise<SongPlaybackData> {
     const songId = stripSourcePrefix(id);
-    const url = this.apiUrl('/kugou_music', { id: songId });
+    const requestedLevel = level === 'higher' ? 'exhigh' : level === 'sky' || level === 'jyeffect' ? 'lossless' : level;
+    const url = this.apiUrl('/kugou_music', { id: songId, size: QQ_SIZES[requestedLevel] });
     const res = await this.auth.fetch(url, { signal });
     const json = await res.json();
     const d = json.code === 200 && json.data ? json.data : null;
@@ -297,6 +374,13 @@ export class MusicService {
     const playUrl = d.streamUrl
       ? String(d.streamUrl)
       : String(d.url).replace(/^http:/, 'https:');
+    const format =
+      typeof d.extName === 'string' && d.extName.trim()
+        ? d.extName.trim().toUpperCase()
+        : typeof d.format === 'string' && d.format.trim()
+          ? d.format.trim().toUpperCase()
+          : inferFormatFromUrl(playUrl);
+    const fileSize = Number(d.fileSize || d.size) > 0 ? Number(d.fileSize || d.size) : null;
 
     return {
       id: `kg:${songId}`,
@@ -307,9 +391,11 @@ export class MusicService {
       album: '',
       cover: String(d.albumImage || '').replace(/^http:/, 'https:'),
       source: 'KuGou',
-      requestedLevel: null,
+      requestedLevel,
       level: null,
       br: d.bitRate || null,
+      format,
+      fileSize,
       qualityText,
     };
   }
@@ -352,8 +438,19 @@ export class MusicService {
   }
 
   public async fetchQQPlaylist(input: string, signal: AbortSignal, progress?: (count: number) => void) {
-    const id = qqPlaylistId(input);
-    if (!id) throw new Error('请输入 QQ 歌单数字 ID 或含 ID 的完整分享链接，不支持短链');
+    let id = qqPlaylistId(input);
+    if (!id) {
+      const shortUrl = extractQqShortLink(input);
+      if (shortUrl) {
+        signal.throwIfAborted();
+        const expanded = await resolveShortLinkRedirect(shortUrl, signal);
+        id = expanded ? qqPlaylistId(expanded) : null;
+        if (!id) {
+          throw new Error('QQ 音乐短链接展开失败，请稍后重试或用浏览器打开后复制完整链接');
+        }
+      }
+    }
+    if (!id) throw new Error('请输入 QQ 歌单数字 ID 或含 ID 的完整分享链接');
     const tracks: Track[] = [];
     const seen = new Set<string>();
     let name = `QQ 音乐歌单 #${id}`;

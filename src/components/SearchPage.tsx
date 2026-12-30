@@ -1,5 +1,6 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { musicService, usePlayerStore } from '../stores/usePlayerStore';
+import { SwipeTrackRow } from './SwipeTrackRow';
 import { TrackCover } from './TrackCover';
 import { SOURCE_META, songSourceOf, type MusicSource } from '../types/music';
 import { IconCheck, IconClose, IconMore, IconPlus, IconSearch, IconTrash } from './Icons';
@@ -22,12 +23,38 @@ export function SearchPage() {
   const removeSearchHistory = usePlayerStore((s) => s.removeSearchHistory);
   const clearAllSearchHistory = usePlayerStore((s) => s.clearAllSearchHistory);
   const playTrackNow = usePlayerStore((s) => s.playTrackNow);
+  const playNextInQueue = usePlayerStore((s) => s.playNextInQueue);
+  const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const openSheet = usePlayerStore((s) => s.openSheet);
   const user = usePlayerStore((s) => s.user);
   const saved = usePlayerStore((s) => s.cloudTrackPlaylistMap);
+  const searchFocusSeq = usePlayerStore((s) => s.searchFocusSeq);
 
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSourceIndex = Math.max(0, SOURCES.indexOf(searchSource));
+
+  useEffect(() => {
+    if (searchFocusSeq <= 0) return;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const rafId = requestAnimationFrame(() => {
+      timerId = setTimeout(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.focus();
+        const len = el.value.length;
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          /* type="search" fallback */
+        }
+      }, 60);
+    });
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [searchFocusSeq]);
 
   const onInputChange = (val: string) => {
     setSearchQuery(val);
@@ -59,6 +86,7 @@ export function SearchPage() {
       >
         <IconSearch size={16} />
         <input
+          ref={inputRef}
           type="search"
           value={searchQuery}
           onChange={(e) => onInputChange(e.target.value)}
@@ -125,9 +153,13 @@ export function SearchPage() {
             const src = songSourceOf(track.id);
             const added = Boolean(saved[String(track.id)]?.length);
             return (
-              <div
+              <SwipeTrackRow
                 key={`${track.id}-${i}`}
                 className={`track-row tap-soft ${isCur ? 'playing' : ''}`}
+                leftActionLabel="下一首"
+                rightActionLabel="喜欢"
+                onSwipeLeft={() => playNextInQueue(track)}
+                onSwipeRight={() => void toggleFavorite(track)}
                 onClick={() => void playTrackNow(track)}
               >
                 <div className="track-thumb">
@@ -175,7 +207,7 @@ export function SearchPage() {
                 >
                   <IconMore size={16} />
                 </button>
-              </div>
+              </SwipeTrackRow>
             );
           })
         ) : !searchQuery.trim() && searchHistory.length > 0 ? (

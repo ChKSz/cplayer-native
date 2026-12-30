@@ -158,10 +158,21 @@ export class PlayerAuth {
     return value;
   }
 
+  private async fetchSync(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.fetchImpl(url, init);
+    } catch (error) {
+      if ((error as { name?: string })?.name === 'AbortError') throw error;
+      const netErr: AuthError = error instanceof Error ? error : new Error(String(error));
+      netErr.code = 'NETWORK_ERROR';
+      throw netErr;
+    }
+  }
+
   private async mint(session: string): Promise<PlayerCredential> {
     let challengeToken: string | undefined;
     if (!session) {
-      const configRes = await this.fetchImpl(`${this.syncBase}/player/config`, {
+      const configRes = await this.fetchSync(`${this.syncBase}/player/config`, {
         redirect: 'error',
         cache: 'no-store',
         credentials: 'omit',
@@ -184,7 +195,7 @@ export class PlayerAuth {
       if (!challengeToken) throw abortError();
     }
 
-    const tokenRes = await this.fetchImpl(`${this.syncBase}/player/token`, {
+    const tokenRes = await this.fetchSync(`${this.syncBase}/player/token`, {
       method: 'POST',
       redirect: 'error',
       cache: 'no-store',
@@ -214,7 +225,7 @@ export class PlayerAuth {
     if (this.cooldown && this.cooldown.until > this.clock()) {
       return Promise.reject(this.cooldown.error);
     }
-    if (this.credential && this.credential.expiresAt > this.clock() + 10_000) {
+    if (this.credential && this.credential.expiresAt > this.clock() + 30_000) {
       return Promise.resolve(this.credential);
     }
     if (!this.pending) {
@@ -233,6 +244,19 @@ export class PlayerAuth {
               error,
               until: this.clock() + (error.retryAfter || 60) * 1000,
             };
+          }
+          const isTransientFailure =
+            error?.name !== 'AbortError' &&
+            (error?.code === 'NETWORK_ERROR' ||
+              (typeof error?.status === 'number' && error.status >= 500 && error.status < 600));
+          if (
+            isTransientFailure &&
+            generation === this.generation &&
+            session === this.session() &&
+            this.credential &&
+            this.credential.expiresAt > this.clock()
+          ) {
+            return this.credential;
           }
           throw error;
         })
@@ -279,7 +303,7 @@ export class PlayerAuth {
         if (path === '163_search') url.searchParams.set('limit', '30');
         if (path === '163_music') url.searchParams.set('level', 'exhigh');
         if (path === 'qq_music' || path === 'kugou_music') {
-          if (path !== 'qq_music' || url.searchParams.get('size') !== '128k') {
+          if (url.searchParams.get('size') !== '128k') {
             url.searchParams.set('size', '320k');
           }
           url.searchParams.set('num', '30');

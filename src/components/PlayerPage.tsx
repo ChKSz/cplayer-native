@@ -2,12 +2,14 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { findActiveLyricIndex } from '../services/lyrics';
 import { getAdjacentIndices } from '../services/queueOrder';
 import { triggerHaptic } from '../services/transport';
+import { DiscGestures } from '../services/discGestures';
+import { useAppearance } from '../stores/appearance';
 import {
   getPreciseAudioTime,
   trackCoverOrFallback,
   usePlayerStore,
 } from '../stores/usePlayerStore';
-import { QUALITY_OPTIONS, songSourceOf, type LyricLine } from '../types/music';
+import { QUALITY_OPTIONS, songSourceOf, type LyricLine, type Track } from '../types/music';
 import {
   IconChevronDown,
   IconClose,
@@ -192,7 +194,7 @@ export function PlayerPage() {
   const currentTime = usePlayerStore((s) => s.currentTime);
   const duration = usePlayerStore((s) => s.duration);
   const playMode = usePlayerStore((s) => s.playMode);
-  const quality = usePlayerStore((s) => s.quality);
+  const quality = usePlayerStore((s) => s.qualities[songSourceOf(s.currentTrack?.id)]);
   const actualQualityText = usePlayerStore((s) => s.actualQualityText);
   const qqNative = usePlayerStore((s) => s.currentSongData?.qqNative && s.currentSongData.id === s.currentTrack?.id);
   const lyrics = usePlayerStore((s) => s.lyrics);
@@ -206,6 +208,8 @@ export function PlayerPage() {
   const sleepTimerMode = usePlayerStore((s) => s.sleepTimerMode);
   const savedCloudTrackIds = usePlayerStore((s) => s.savedCloudTrackIds);
   const failedTrackOffer = usePlayerStore((s) => s.failedTrackOffer);
+  const fluidPalette = usePlayerStore((s) => s.fluidPalette);
+  const playerStyle = useAppearance((s) => s.playerStyle);
 
   const setShowLyrics = usePlayerStore((s) => s.setShowLyrics);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
@@ -223,12 +227,21 @@ export function PlayerPage() {
   const [focusedLineIdx, setFocusedLineIdx] = useState(0);
   const [draggingDisc, setDraggingDisc] = useState(false);
   const [flipAngle, setFlipAngle] = useState(() => (showLyrics ? 180 : 0));
+  const [heartBurst, setHeartBurst] = useState<{ key: number; liked: boolean } | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const discTrackRef = useRef<HTMLDivElement | null>(null);
   const lyricsBoxRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
   const progressRef = useRef<HTMLDivElement | null>(null);
+  const heartBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const qualityHoldRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | null;
+    startX: number;
+    startY: number;
+    triggered: boolean;
+    pointerId: number | null;
+  }>({ timer: null, startX: 0, startY: 0, triggered: false, pointerId: null });
 
   const lyricsDownRef = useRef<{ x: number; y: number } | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; scrolled: boolean } | null>(null);
@@ -384,6 +397,8 @@ export function PlayerPage() {
     return () => {
       cancelScrollAnim();
       if (userIdleTimerRef.current) clearTimeout(userIdleTimerRef.current);
+      if (heartBurstTimerRef.current) clearTimeout(heartBurstTimerRef.current);
+      if (qualityHoldRef.current.timer) clearTimeout(qualityHoldRef.current.timer);
     };
   }, [cancelScrollAnim]);
 
@@ -437,6 +452,21 @@ export function PlayerPage() {
   };
 
   // ================= 3-Disc Horizontal Drag-to-Skip + Tap-to-Flip =================
+  const doubleTap = useAppearance(s => s.doubleTap);
+  const longPress = useAppearance(s => s.longPress);
+  const [gestures] = useState(() => new DiscGestures());
+  const collecting = useRef(false);
+  const discActive = usePlayerStore(s => s.activeTab === 0 && !s.activeSheet && !s.showLyrics);
+  useLayoutEffect(() => () => gestures.cancel(), [gestures, discActive, currentTrack?.id, doubleTap, longPress]);
+  useEffect(() => {
+    const cancel = () => gestures.cancel();
+    window.addEventListener('blur', cancel);
+    document.addEventListener('visibilitychange', cancel);
+    return () => {
+      window.removeEventListener('blur', cancel);
+      document.removeEventListener('visibilitychange', cancel);
+    };
+  }, [gestures]);
   const discDragRef = useRef<{
     id: number;
     startX: number;
@@ -445,9 +475,9 @@ export function PlayerPage() {
     lastTime: number;
     velX: number;
     dragging: boolean;
-    captured: boolean;
     width: number;
     settling: boolean;
+    shortcuts: boolean;
   } | null>(null);
 
   const pendingSnapResetRef = useRef(false);
@@ -469,7 +499,17 @@ export function PlayerPage() {
   }, [currentIndex, currentTrack?.id, setDiscTrackPosition]);
 
   const onDiscPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (discDragRef.current?.settling) return;
+    if (discDragRef.current?.settling || !discActive || e.button !== 0) return;
+    if (!e.isPrimary) { gestures.cancel(); return; }
+    const shortcuts = !!currentTrack && !!(e.target as Element).closest('.vinyl-platter, .stage-interactive');
+    gestures.down(e.clientX, e.clientY, shortcuts && longPress ? () => {
+      const st = usePlayerStore.getState();
+      if (!st.currentTrack || st.currentTrack.id !== currentTrack?.id) return;
+      void triggerHaptic('light');
+      if (st.user) st.openSheet('addToPlaylist', st.currentTrack);
+      else st.openSheet('account');
+    } : undefined);
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* WebView fallback */ }
     const width = e.currentTarget.getBoundingClientRect().width || 352;
     discDragRef.current = {
       id: e.pointerId,
@@ -479,32 +519,25 @@ export function PlayerPage() {
       lastTime: performance.now(),
       velX: 0,
       dragging: false,
-      captured: false,
       width,
       settling: false,
+      shortcuts,
     };
   };
 
   const onDiscPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const g = discDragRef.current;
-    if (!g || g.settling || e.pointerId !== g.id) return;
+    if (!g || g.settling || e.pointerId !== g.id || gestures.consumed) return;
 
     const dx = e.clientX - g.startX;
     const dy = e.clientY - g.startY;
+    if (Math.hypot(dx, dy) > 10) gestures.cancel();
     const now = performance.now();
     const dt = Math.max(1, now - g.lastTime);
 
     if (!g.dragging && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
       g.dragging = true;
       setDraggingDisc(true);
-      if (!g.captured) {
-        g.captured = true;
-        try {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore if unavailable
-        }
-      }
     }
 
     if (g.dragging) {
@@ -525,12 +558,24 @@ export function PlayerPage() {
     const dx = e.clientX - g.startX;
     const dy = e.clientY - g.startY;
     const dist = Math.hypot(dx, dy);
+    if (canceled || dist > 10 || g.dragging) gestures.cancel();
 
     if (!g.dragging) {
       discDragRef.current = null;
-      if (!canceled && dist <= 10) {
-        flipStage(e.clientX);
-      }
+      const { clientX, clientY } = e;
+      gestures.up(clientX, clientY, () => flipStage(clientX), g.shortcuts && doubleTap ? () => {
+        const st = usePlayerStore.getState();
+        if (!st.currentTrack || collecting.current) return;
+        const wasFav = st.savedCloudTrackIds.includes(String(st.currentTrack.id));
+        if (st.user) {
+          setHeartBurst({ key: Date.now(), liked: !wasFav });
+          if (heartBurstTimerRef.current) clearTimeout(heartBurstTimerRef.current);
+          heartBurstTimerRef.current = setTimeout(() => setHeartBurst(null), 650);
+        }
+        collecting.current = true;
+        void triggerHaptic('light');
+        void st.toggleFavorite(st.currentTrack).finally(() => { collecting.current = false; });
+      } : undefined);
       return;
     }
 
@@ -585,13 +630,203 @@ export function PlayerPage() {
     currentTrack && savedCloudTrackIds.includes(String(currentTrack.id)),
   );
 
+  const clearQualityHold = () => {
+    if (qualityHoldRef.current.timer) {
+      clearTimeout(qualityHoldRef.current.timer);
+      qualityHoldRef.current.timer = null;
+    }
+    qualityHoldRef.current.pointerId = null;
+  };
+
+  const onQualityPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    clearQualityHold();
+    qualityHoldRef.current = {
+      timer: setTimeout(() => {
+        qualityHoldRef.current.timer = null;
+        qualityHoldRef.current.triggered = true;
+        void triggerHaptic('medium');
+        void usePlayerStore.getState().cycleQualityForCurrentSource();
+      }, 450),
+      startX: e.clientX,
+      startY: e.clientY,
+      triggered: false,
+      pointerId: e.pointerId,
+    };
+  };
+
+  const onQualityPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const h = qualityHoldRef.current;
+    if (!h.timer || h.pointerId !== e.pointerId) return;
+    if (Math.hypot(e.clientX - h.startX, e.clientY - h.startY) > 10) {
+      clearQualityHold();
+    }
+  };
+
+  const renderStageSlot = (track: Track | null, slot: 'prev' | 'current' | 'next') => {
+    const isCurrent = slot === 'current';
+    const spinning = isCurrent && armEngaged;
+
+    if (playerStyle === 'immersive') {
+      return (
+        <div
+          className={`immersive-stage stage-interactive ${spinning ? 'playing' : 'paused'}`}
+          data-testid={isCurrent ? 'immersive-stage-current' : undefined}
+        >
+          <img src={trackCoverOrFallback(track)} alt="" draggable={false} />
+          <div className="immersive-glass-sheen" aria-hidden="true" />
+        </div>
+      );
+    }
+
+    if (playerStyle === 'minimal') {
+      const prevLrc = isCurrent && activeLyricIdx > 0 ? lyrics[activeLyricIdx - 1] : null;
+      const curLrc = isCurrent ? (activeLyricIdx >= 0 ? lyrics[activeLyricIdx] : lyrics[0] ?? null) : null;
+      const nextLrc = isCurrent
+        ? (activeLyricIdx >= 0 ? lyrics[activeLyricIdx + 1] : lyrics[1] ?? null)
+        : null;
+      const hasSynced = Boolean(isCurrent && curLrc);
+
+      return (
+        <div
+          className={`minimal-stage stage-interactive ${spinning ? 'playing' : ''}`}
+          data-testid={isCurrent ? 'minimal-stage-current' : undefined}
+        >
+          <div className="minimal-cover">
+            <img src={trackCoverOrFallback(track)} alt="" draggable={false} />
+          </div>
+          {hasSynced && curLrc ? (
+            <div className="minimal-lyrics">
+              <p className="minimal-lyric-line muted">{prevLrc?.text || '\u00A0'}</p>
+              <p className="minimal-lyric-line active">{curLrc.text}</p>
+              <p className="minimal-lyric-line muted">{nextLrc?.text || '\u00A0'}</p>
+            </div>
+          ) : (
+            <div className="minimal-fallback">
+              <div className="minimal-track-name">{track?.name || 'CPlayer'}</div>
+              <div className="minimal-track-sub">
+                {track
+                  ? `${track.artist}${track.album ? ` · ${track.album}` : ''}`
+                  : '轻点翻看歌词 · 左右滑动切歌'}
+              </div>
+              {isCurrent && track && (
+                <div className="minimal-track-hint">纯音乐或暂无同步歌词 · 轻点查看全屏歌词</div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (playerStyle === 'cassette') {
+      const coverSrc = trackCoverOrFallback(track);
+      const reelSvg = (
+        <svg viewBox="0 0 64 64" width="100%" height="100%" fill="none">
+          <circle cx="32" cy="32" r="29" stroke="rgba(255,255,255,0.22)" strokeWidth="2.5" />
+          <circle cx="32" cy="32" r="20" fill="rgba(16,18,24,0.86)" stroke="rgba(255,255,255,0.45)" strokeWidth="2" />
+          <circle cx="32" cy="32" r="8" fill="rgba(255,255,255,0.88)" />
+          <g stroke="rgba(255,255,255,0.84)" strokeWidth="2.6" strokeLinecap="round">
+            <line x1="32" y1="14" x2="32" y2="21" />
+            <line x1="32" y1="43" x2="32" y2="50" />
+            <line x1="16.4" y1="23" x2="22.5" y2="26.5" />
+            <line x1="41.5" y1="37.5" x2="47.6" y2="41" />
+            <line x1="47.6" y1="23" x2="41.5" y2="26.5" />
+            <line x1="22.5" y1="37.5" x2="16.4" y2="41" />
+          </g>
+        </svg>
+      );
+
+      return (
+        <div
+          className={`cassette-stage stage-interactive ${spinning ? 'playing' : ''}`}
+          data-testid={isCurrent ? 'cassette-stage-current' : undefined}
+        >
+          <div className="cassette-shell">
+            <span className="cassette-screw tl" aria-hidden="true" />
+            <span className="cassette-screw tr" aria-hidden="true" />
+            <span className="cassette-screw bl" aria-hidden="true" />
+            <span className="cassette-screw br" aria-hidden="true" />
+
+            <div
+              className="cassette-label"
+              style={{
+                backgroundImage: `linear-gradient(125deg, rgba(${fluidPalette[0]}, 0.72), rgba(${fluidPalette[1]}, 0.62) 55%, rgba(${fluidPalette[2]}, 0.78))`,
+              }}
+            >
+              <div className="cassette-label-top">
+                <span className="cassette-side-tag">SIDE A</span>
+                <span className="cassette-meta-tag">C-90 HI-RES</span>
+              </div>
+              <div className="cassette-label-title">{track?.name || 'CPlayer Tape'}</div>
+              <div className="cassette-label-artist">{track?.artist || 'Liquid Glass Deck'}</div>
+            </div>
+
+            <div className="cassette-window">
+              <img className="cassette-window-bg" src={coverSrc} alt="" draggable={false} />
+              <div className="cassette-window-shade" aria-hidden="true" />
+              <div className="cassette-reels">
+                <div className={`cassette-reel ${spinning ? 'playing' : ''}`} aria-hidden="true">
+                  {reelSvg}
+                </div>
+                <div className="cassette-tape-bridge" aria-hidden="true">
+                  <span className="cassette-tape-line" />
+                </div>
+                <div className={`cassette-reel ${spinning ? 'playing' : ''}`} aria-hidden="true">
+                  {reelSvg}
+                </div>
+              </div>
+            </div>
+
+            <div className="cassette-bottom-deck" aria-hidden="true">
+              <span className="cassette-capstan" />
+              <span className="cassette-notch" />
+              <span className="cassette-capstan" />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // Default Style 1: 'vinyl' (经典黑胶)
+    return (
+      <div
+        className="vinyl-platter"
+        data-testid={isCurrent ? 'vinyl-platter-current' : undefined}
+      >
+        <div
+          className={`vinyl-disc ${spinning ? 'playing' : ''}`}
+          data-testid={isCurrent ? 'vinyl-disc-current' : undefined}
+        >
+          <div
+            className="vinyl-cover"
+            data-testid={isCurrent ? 'vinyl-cover-current' : undefined}
+          >
+            <img src={trackCoverOrFallback(track)} alt="" draggable={false} />
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <section className="page" data-page="0">
       <header className="top-bar">
         <button
           type="button"
           className="pill-btn tap"
-          onClick={() => openSheet('quality')}
+          onPointerDown={onQualityPointerDown}
+          onPointerMove={onQualityPointerMove}
+          onPointerUp={clearQualityHold}
+          onPointerCancel={clearQualityHold}
+          onPointerLeave={clearQualityHold}
+          onContextMenu={(e) => e.preventDefault()}
+          onClick={() => {
+            if (qualityHoldRef.current.triggered) {
+              qualityHoldRef.current.triggered = false;
+              return;
+            }
+            openSheet('quality');
+          }}
         >
           {src === 'qq' && qqNative ? (
             <span className="src-tag svip" aria-label="QQ 音乐 SVIP 专线">QQ SVIP</span>
@@ -611,7 +846,13 @@ export function PlayerPage() {
             <IconUser size={18} />
             <span
               className={`sync-dot ${
-                !user ? 'idle' : syncStatus === 'offline' ? 'offline' : ''
+                !user
+                  ? 'idle'
+                  : syncStatus === 'conflict'
+                    ? 'conflict'
+                    : syncStatus === 'offline'
+                      ? 'offline'
+                      : ''
               }`}
             />
           </button>
@@ -629,7 +870,7 @@ export function PlayerPage() {
         </div>
       </header>
 
-      {/* 3D Flip Stage: Front = White Tonearm + 3-Disc Drag Vinyl | Back = NetEase Centerline Lyrics */}
+      {/* 3D Flip Stage: Front = 4 Selectable Player Styles | Back = NetEase Centerline Lyrics */}
       <div
         ref={stageRef}
         className="player-stage flip-scene"
@@ -640,7 +881,7 @@ export function PlayerPage() {
           data-testid="flip-card"
           style={{ transform: `rotateY(${flipAngle}deg)` }}
         >
-          {/* FRONT FACE: Vinyl + Tonearm */}
+          {/* FRONT FACE: Vinyl / Immersive / Minimal / Cassette */}
           <div
             className="flip-face flip-front"
             data-testid="slide-vinyl"
@@ -649,46 +890,37 @@ export function PlayerPage() {
             onPointerMove={onDiscPointerMove}
             onPointerUp={(e) => finishDiscGesture(e, false)}
             onPointerCancel={(e) => finishDiscGesture(e, true)}
+            onLostPointerCapture={(e) => finishDiscGesture(e, true)}
+            onContextMenu={e => { if (longPress) e.preventDefault(); }}
           >
-            <div className="vinyl-stage-box">
-              <VinylTonearm engaged={armEngaged} />
+            <div className={`vinyl-stage-box style-${playerStyle}`}>
+              {playerStyle === 'vinyl' && <VinylTonearm engaged={armEngaged} />}
 
               <div className="disc-carousel-viewport">
                 <div ref={discTrackRef} className="disc-track">
-                  {/* Prev Disc */}
                   <div className="disc-slot" data-testid="disc-slot-prev">
-                    <div className="vinyl-platter">
-                      <div className="vinyl-disc">
-                        <div className="vinyl-cover">
-                          <img src={trackCoverOrFallback(prevTrack)} alt="" draggable={false} />
-                        </div>
-                      </div>
-                    </div>
+                    {renderStageSlot(prevTrack, 'prev')}
                   </div>
 
-                  {/* Current Active Disc (NO center spindle hole!) */}
                   <div className="disc-slot" data-testid="disc-slot-current">
-                    <div className="vinyl-platter" data-testid="vinyl-platter-current">
-                      <div className={`vinyl-disc ${armEngaged ? 'playing' : ''}`} data-testid="vinyl-disc-current">
-                        <div className="vinyl-cover" data-testid="vinyl-cover-current">
-                          <img src={trackCoverOrFallback(currentTrack)} alt="" draggable={false} />
-                        </div>
-                      </div>
-                    </div>
+                    {renderStageSlot(currentTrack, 'current')}
                   </div>
 
-                  {/* Next Disc */}
                   <div className="disc-slot" data-testid="disc-slot-next">
-                    <div className="vinyl-platter">
-                      <div className="vinyl-disc">
-                        <div className="vinyl-cover">
-                          <img src={trackCoverOrFallback(nextTrack)} alt="" draggable={false} />
-                        </div>
-                      </div>
-                    </div>
+                    {renderStageSlot(nextTrack, 'next')}
                   </div>
                 </div>
               </div>
+
+              {heartBurst && (
+                <div
+                  key={heartBurst.key}
+                  className={`stage-heart-burst ${heartBurst.liked ? 'liked' : 'unliked'}`}
+                  aria-hidden="true"
+                >
+                  <IconHeart size={56} filled={heartBurst.liked} />
+                </div>
+              )}
             </div>
           </div>
 
@@ -942,7 +1174,7 @@ export function PlayerPage() {
         </div>
       </div>
 
-      {/* Restrained Transport Controls (Slot 5 is now reliable Queue button!) */}
+      {/* Restrained Transport Controls (Slot 5 toggles 3D lyrics flip) */}
       <div className="controls-row">
         <button
           type="button"

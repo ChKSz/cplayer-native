@@ -2,6 +2,14 @@ import { create } from 'zustand';
 import { AudioEngine } from '../engine/audioEngine';
 import { CPSync } from '../services/cpSync';
 import { MusicService } from '../services/musicApi';
+import {
+  libraryScope,
+  orderPlaylists,
+  pinnedPlaylists,
+  playlistOrder,
+  recordPlayed,
+  recordRecentPlaylist,
+} from '../services/listeningHistory';
 import { PlayerAuth } from '../services/playerAuth';
 import { parseLyrics } from '../services/lyrics';
 import {
@@ -11,12 +19,16 @@ import {
 } from '../services/queueOrder';
 import {
   clearDbCaches,
+  deleteMediaAsset,
   getCachedLyric,
   getCachedPlaylist,
   getDbCacheStats,
+  listMediaAssetsByPrefix,
   setCachedLyric,
   setCachedPlaylist,
+  setMediaAsset,
 } from '../services/cacheDb';
+import { useAppearance } from './appearance';
 import {
   DEFAULT_FLUID_PALETTE,
   extractFluidPalette,
@@ -46,6 +58,7 @@ import {
 } from '../services/appUpdater';
 import {
   songSourceOf,
+  type AudioStreamInfo,
   type AuthUser,
   type LyricLine,
   type MusicSource,
@@ -69,7 +82,20 @@ export type ActiveSheetType =
   | 'playlistManage'
   | 'trackAction'
   | 'addToPlaylist'
+  | 'batchAdd'
+  | 'confirmClearHistory'
   | 'appUpdate';
+
+export interface ToastAction {
+  label: string;
+  onAction: () => void;
+}
+
+export interface ToastOptions {
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
+}
 
 export type UpdateDownloadStatus =
   | 'idle'
@@ -86,7 +112,6 @@ export type PreferenceKey =
   | 'showVerbatim'
   | 'showTranslation'
   | 'showRomaji'
-  | 'fluidMotion'
   | 'fluidPowerSave'
   | 'mobileQualityLimit'
   | 'preloadNextEnabled'
@@ -96,7 +121,6 @@ const PREF_STORAGE_KEYS: Record<PreferenceKey, string> = {
   showVerbatim: 'cp_lyric_yrc',
   showTranslation: 'cp_lyric_trans',
   showRomaji: 'cp_lyric_roma',
-  fluidMotion: 'cp_fluid_motion',
   fluidPowerSave: 'cp_fluid_power_save',
   mobileQualityLimit: 'cp_mobile_quality_limit',
   preloadNextEnabled: 'cp_preload_next',
@@ -208,14 +232,21 @@ export interface PlayerStoreState {
   showLyrics: boolean;
   activeSheet: ActiveSheetType;
   sheetTrackTarget: Track | null;
+  batchTracksTarget: Track[];
+  searchFocusSeq: number;
 
   // Toast
   toastMessage: string | null;
+  toastAction: ToastAction | null;
 
   // Auth & Cloud Sync
   user: AuthUser | null;
   syncStatus: SyncStatusType;
+  activeSyncUrl: string;
+  backupSyncUrls: string[];
+  musicApiError: string | null;
   cloudPlaylists: PlaylistSummary[];
+  playlistCovers: Record<string, string>;
   activePlaylistKey: string; // cloud:<id> | netease:<id> | qq:<id> | queue
   activePlaylistName: string;
   activePlaylistTracks: Track[];
@@ -233,12 +264,15 @@ export interface PlayerStoreState {
   currentIndex: number;
   currentTrack: Track | null;
   currentSongData: SongPlaybackData | null;
+  audioInfo: AudioStreamInfo | null;
   isPlaying: boolean;
   isBuffering: boolean;
   currentTime: number;
   duration: number;
   playMode: PlayMode;
-  quality: QualityLevel;
+  qualities: Record<MusicSource, QualityLevel>;
+  mobileQualities: Record<MusicSource, QualityLevel>;
+  pendingAddCount: number;
   actualQualityText: string | null;
   lyrics: LyricLine[];
   fluidPalette: FluidPalette;
@@ -249,7 +283,6 @@ export interface PlayerStoreState {
   showVerbatim: boolean;
   showTranslation: boolean;
   showRomaji: boolean;
-  fluidMotion: boolean;
   fluidPowerSave: boolean;
   mobileQualityLimit: boolean;
   preloadNextEnabled: boolean;
@@ -279,10 +312,13 @@ export interface PlayerStoreState {
   // Actions
   init: () => Promise<void>;
   setActiveTab: (tab: number) => void;
+  focusSearchPage: () => void;
   setShowLyrics: (show: boolean) => void;
   openSheet: (type: ActiveSheetType, track?: Track | null) => void;
+  openBatchAddSheet: (tracks: Track[]) => void;
   closeSheet: () => void;
-  showToast: (msg: string) => void;
+  showToast: (msg: string, opts?: ToastOptions) => void;
+  triggerToastAction: () => void;
   dismissFailedOffer: () => void;
 
   // Auth / Sync / Preferences
@@ -290,7 +326,9 @@ export interface PlayerStoreState {
   register: (username: string, password: string, inviteCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshCloudPlaylists: () => Promise<void>;
-  updateEndpoints: (apiBase: string, syncApi: string) => void;
+  resolveSyncConflict: (action: 'merge' | 'discard', playlistId?: string) => Promise<void>;
+  updateEndpoints: (apiBase: string, syncApi: string, backupSyncApis?: string[]) => void;
+  setBackupSyncUrls: (urls: string[]) => void;
   setPreference: (key: PreferenceKey, value: boolean) => void;
   setLyricFontSize: (size: LyricFontSize) => void;
   setSleepTimer: (mode: SleepTimerMode) => void;
@@ -319,29 +357,38 @@ export interface PlayerStoreState {
   deleteCloudPlaylist: (id: string) => Promise<void>;
   saveImportedPlaylistToCloud: () => Promise<void>;
   addTrackToCloudPlaylist: (playlistId: string, track: Track) => Promise<void>;
+  addTracksToCloudPlaylist: (playlistId: string, tracks: Track[]) => Promise<boolean>;
   removeTrackFromCloudPlaylist: (playlistId: string, trackId: string | number) => Promise<void>;
+  removeTracksFromCloudPlaylist: (playlistId: string, trackIds: (string | number)[]) => Promise<boolean>;
   removeTrackFromActivePlaylist: (trackId: string | number) => Promise<void>;
+  reorderCloudPlaylistTrack: (playlistId: string, fromIndex: number, toIndex: number) => Promise<boolean>;
+  setPlaylistCover: (playlistId: string, dataUrl: string) => Promise<void>;
+  clearPlaylistCover: (playlistId: string) => Promise<void>;
   toggleFavorite: (track: Track) => Promise<void>;
 
   // Playback & Queue
   playTrackList: (
     tracks: Track[],
     index: number,
-    meta?: { kind?: 'cloud' | 'netease'; playlistId?: string | null; sourceId?: string | null },
+    meta?: { kind?: 'cloud' | 'netease' | 'history'; playlistId?: string | null; sourceId?: string | null },
   ) => Promise<void>;
   playQueueIndex: (index: number) => Promise<void>;
   reshuffleQueue: () => void;
   playTrackNow: (track: Track) => Promise<void>;
   playNextInQueue: (track: Track) => void;
+  enqueueTracksNext: (tracks: Track[]) => void;
   removeFromQueue: (index: number) => void;
-  clearQueue: () => void;
+  reorderQueueTrack: (fromIndex: number, toIndex: number) => void;
+  clearQueue: (opts?: { silent?: boolean }) => void;
   switchSourceForTrack: (track: Track) => void;
   togglePlay: () => Promise<void>;
   playPrev: () => Promise<void>;
   playNext: (autoAdvance?: boolean) => Promise<void>;
   seekTo: (time: number) => void;
   cyclePlayMode: () => void;
-  setQuality: (q: QualityLevel) => Promise<void>;
+  setQuality: (q: QualityLevel, source?: MusicSource) => Promise<void>;
+  setMobileQuality: (q: QualityLevel, source?: MusicSource) => Promise<void>;
+  cycleQualityForCurrentSource: () => Promise<void>;
 
   // Search
   setSearchSource: (src: MusicSource) => void;
@@ -352,8 +399,65 @@ export interface PlayerStoreState {
 }
 
 const MODE_ORDER: PlayMode[] = ['sequence', 'random', 'single'];
+const QUICK_QUALITY_CYCLE: Exclude<QualityLevel, 'auto'>[] = ['exhigh', 'lossless', 'hires', 'jymaster'];
+
+function buildAudioInfo(
+  songData: SongPlaybackData | null,
+  nativeInfo: AudioStreamInfo | null,
+): AudioStreamInfo | null {
+  if (!songData && !nativeInfo) return null;
+  const format = nativeInfo?.format || songData?.format || null;
+  const mimeType = nativeInfo?.mimeType || null;
+  const sampleRate = nativeInfo?.sampleRate ?? null;
+  const bitDepth = nativeInfo?.bitDepth ?? null;
+  const channelCount = nativeInfo?.channelCount ?? null;
+  const bitrate = nativeInfo?.bitrate ?? songData?.br ?? null;
+  const fileSize = nativeInfo?.fileSize ?? songData?.fileSize ?? null;
+  if (!format && !mimeType && !sampleRate && !bitDepth && !channelCount && !bitrate && !fileSize) {
+    return null;
+  }
+  return { format, mimeType, sampleRate, bitDepth, channelCount, bitrate, fileSize };
+}
+
+function playlistCoverPrefix(user: AuthUser | null): string {
+  return `cover:${libraryScope(user)}:`;
+}
 
 export const usePlayerStore = create<PlayerStoreState>((set, get) => {
+  let selectionSeq = 0;
+  let manualLogoutInProgress = false;
+  let latestNativeAudioInfo: AudioStreamInfo | null = null;
+  const maybeExtractPalette = (cover: string, seed: string, onDone: (palette: FluidPalette) => void) => {
+    if (useAppearance.getState().mode === 'oled') return;
+    void extractFluidPalette(cover, seed).then(onDone);
+  };
+  const hydratePlaylistCovers = async (user: AuthUser | null) => {
+    const prefix = playlistCoverPrefix(user);
+    const raw = await listMediaAssetsByPrefix(prefix);
+    const mapped: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      mapped[k.slice(prefix.length)] = v;
+    }
+    if (libraryScope(get().user) === libraryScope(user)) {
+      set({ playlistCovers: mapped });
+    }
+  };
+  const pickFirstOrderedPlaylist = (lists: PlaylistSummary[], user: AuthUser | null): PlaylistSummary | null => {
+    if (!lists.length) return null;
+    const ordered = orderPlaylists(lists, pinnedPlaylists(user), playlistOrder(user));
+    return ordered[0] ?? lists[0];
+  };
+  const clearAccountView = () => {
+    ++selectionSeq;
+    if (get().queue.length || get().currentTrack) get().clearQueue({ silent: true });
+    set({
+      activePlaylistKey: 'queue', activePlaylistName: '', activePlaylistTracks: [],
+      activeCloudPlaylistId: null, activeNeteasePlaylistId: null, loadingPlaylist: false,
+      cloudPlaylists: [], playlistCovers: {}, pendingAddCount: 0, favoritePlaylistId: null,
+      favoriteTrackIds: [], savedCloudTrackIds: [], cloudTrackPlaylistMap: {},
+      sheetTrackTarget: null, batchTracksTarget: [], activeSheet: null, fluidPalette: DEFAULT_FLUID_PALETTE,
+    });
+  };
   const clearWebSleepTimers = () => {
     if (sleepTimeoutId) {
       clearTimeout(sleepTimeoutId);
@@ -441,13 +545,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     }
   };
 
-  const effectiveQualityForStore = (): Exclude<QualityLevel, 'auto'> => {
+  const effectiveQualityForStore = (id: Track['id']): Exclude<QualityLevel, 'auto'> => {
     const st = get();
     const metered = audioEngine ? audioEngine.isMeteredNetwork() : st.isMeteredNetwork;
     if (metered !== st.isMeteredNetwork) {
       set({ isMeteredNetwork: metered });
     }
-    return resolveEffectiveQuality(st.quality, metered, st.mobileQualityLimit);
+    const src = songSourceOf(id);
+    return resolveEffectiveQuality(
+      st.qualities[src],
+      metered,
+      st.mobileQualityLimit,
+      st.mobileQualities[src],
+    );
   };
 
   const syncRepeatMode = () => {
@@ -474,16 +584,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     if (!nextTrack) return;
 
     const reqSeqSnapshot = songRequestSeq;
-    const effectiveQ = effectiveQualityForStore();
+    const effectiveQ = effectiveQualityForStore(nextTrack.id);
     const src = songSourceOf(nextTrack.id);
-    const cacheTag = src === 'kg' ? src : effectiveQ;
 
     try {
-      const data = await preloadCache.getOrFetch(nextTrack.id, cacheTag, () =>
+      const data = await preloadCache.getOrFetch(nextTrack.id, effectiveQ, () =>
         musicService.getSong(nextTrack.id, effectiveQ),
       );
       const latest = get();
-      if (songRequestSeq !== reqSeqSnapshot) return;
+      if (songRequestSeq !== reqSeqSnapshot || effectiveQ !== effectiveQualityForStore(nextTrack.id)) return;
       if (
         !latest.preloadNextEnabled ||
         latest.playMode === 'single' ||
@@ -521,20 +630,26 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     }, delayMs);
   };
 
+  let queueOrigin: { kind: 'cloud' | 'netease'; id: string } | null = null;
   const persistPlaybackProgress = (track: Track) => {
     const st = get();
-    if (st.activeCloudPlaylistId) {
+    recordPlayed(track, st.user);
+    if (queueOrigin?.kind === 'cloud') {
+      const detail = cpSync.mirror.detail[queueOrigin.id];
+      if (detail && !detail.tracks.some(t => String(t.id) === String(track.id))) return;
       cpSync.setPlaybackState({
         kind: 'cloud',
-        playlistId: st.activeCloudPlaylistId,
+        playlistId: queueOrigin.id,
         trackIndex: st.currentIndex,
         trackId: String(track.id),
         updatedAt: Date.now(),
       });
-    } else if (st.activeNeteasePlaylistId) {
+    } else if (queueOrigin?.kind === 'netease') {
+      const activeNeteaseTracks = st.activeNeteasePlaylistId === queueOrigin.id ? st.activePlaylistTracks : null;
+      if (activeNeteaseTracks && !activeNeteaseTracks.some(t => String(t.id) === String(track.id))) return;
       cpSync.setPlaybackState({
         kind: 'netease',
-        sourceId: st.activeNeteasePlaylistId,
+        sourceId: queueOrigin.id,
         trackIndex: st.currentIndex,
         trackId: String(track.id),
         updatedAt: Date.now(),
@@ -581,10 +696,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       autoSkipTimerId = null;
     }
 
-    const effectiveQ = effectiveQualityForStore();
+    const effectiveQ = effectiveQualityForStore(track.id);
     const src = songSourceOf(track.id);
-    const cacheTag = src === 'kg' ? src : effectiveQ;
-    const preloaded = preloadCache.getValid(track.id, cacheTag);
+    const preloaded = preloadCache.getValid(track.id, effectiveQ);
 
     const songData: SongPlaybackData = preloaded || {
       id: track.id,
@@ -594,7 +708,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       album: track.album,
       cover: track.cover,
       source: track.source || src.toUpperCase(),
-      requestedLevel: src === 'kg' ? null : effectiveQ,
+      requestedLevel: effectiveQ,
       level: src === 'wy' ? effectiveQ : null,
       br: null,
     };
@@ -607,12 +721,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       cover: songData.cover || track.cover,
     };
 
+    latestNativeAudioInfo = null;
     audioEngine?.syncTransitionedTrack(songData);
 
     set({
       currentIndex: resolvedIndex,
       currentTrack: mergedTrack,
       currentSongData: songData,
+      audioInfo: buildAudioInfo(songData, null),
+      musicApiError: null,
       isPlaying: true,
       isBuffering: false,
       currentTime: 0,
@@ -622,11 +739,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       failedTrackOffer: null,
     });
 
-    void extractFluidPalette(mergedTrack.cover, `${mergedTrack.id}-${mergedTrack.name}`).then(
-      (palette) => {
-        if (songRequestSeq === seq) set({ fluidPalette: palette });
-      },
-    );
+    maybeExtractPalette(mergedTrack.cover, `${mergedTrack.id}-${mergedTrack.name}`, (palette) => {
+      if (songRequestSeq === seq) set({ fluidPalette: palette });
+    });
 
     persistPlaybackProgress(mergedTrack);
     void loadLyricsFor(mergedTrack.id, seq);
@@ -646,6 +761,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       },
       onPlayStateChange: (isPlaying) => set({ isPlaying }),
       onBufferingChange: (isBuffering) => set({ isBuffering }),
+      onAudioInfo: (info) => {
+        latestNativeAudioInfo = info;
+        set({ audioInfo: buildAudioInfo(get().currentSongData, info) });
+      },
       onEnded: () => {
         const st = get();
         if (st.sleepTimerMode === 'track') {
@@ -675,7 +794,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       },
       resolveExpiredSong: async (id) => {
         preloadCache.invalidate(id);
-        return musicService.getSong(id, effectiveQualityForStore());
+        return musicService.getSong(id, effectiveQualityForStore(id));
       },
       onNativeTrackTransition: (mediaId) => {
         handleNativeTrackTransition(mediaId);
@@ -711,8 +830,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     const controller = new AbortController();
     activeSongAbort = controller;
 
+    latestNativeAudioInfo = null;
     set({
       currentTrack: track,
+      audioInfo: null,
+      musicApiError: null,
       isBuffering: true,
       currentTime: startTime,
       duration: 0,
@@ -722,7 +844,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     });
 
     // Update fluid backdrop immediately (smooth lerp)
-    void extractFluidPalette(track.cover, `${track.id}-${track.name}`).then((palette) => {
+    maybeExtractPalette(track.cover, `${track.id}-${track.name}`, (palette) => {
       if (songRequestSeq === seq && get().currentTrack?.cover === track.cover) set({ fluidPalette: palette });
     });
 
@@ -735,10 +857,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     });
 
     try {
-      const effectiveQ = effectiveQualityForStore();
+      const effectiveQ = effectiveQualityForStore(track.id);
       const src = songSourceOf(track.id);
-      const cacheTag = src === 'kg' ? src : effectiveQ;
-      const songData = await preloadCache.getOrFetch(track.id, cacheTag, () =>
+      const songData = await preloadCache.getOrFetch(track.id, effectiveQ, () =>
         musicService.getSong(track.id, effectiveQ, controller.signal),
       );
       if (seq !== songRequestSeq) return;
@@ -754,15 +875,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       set({
         currentTrack: mergedTrack,
         currentSongData: songData,
+        audioInfo: buildAudioInfo(songData, latestNativeAudioInfo),
+        musicApiError: null,
         actualQualityText: computeQualityBadge(songData),
       });
 
       if (songData.cover && songData.cover !== track.cover) {
-        void extractFluidPalette(songData.cover, `${mergedTrack.id}-${mergedTrack.name}`).then(
-          (palette) => {
-            if (songRequestSeq === seq) set({ fluidPalette: palette });
-          },
-        );
+        maybeExtractPalette(songData.cover, `${mergedTrack.id}-${mergedTrack.name}`, (palette) => {
+          if (songRequestSeq === seq) set({ fluidPalette: palette });
+        });
       }
 
       const exoKey = playbackCacheKey(songData, src);
@@ -807,8 +928,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
 
       consecutiveAutoSkipErrors = 0;
-      set({ isBuffering: false, isPlaying: false, failedTrackOffer: track });
-      get().showToast(msg);
+      set({ isBuffering: false, isPlaying: false, failedTrackOffer: track, musicApiError: msg });
+      get().showToast(`音源服务异常：${msg}`);
     }
   };
 
@@ -819,11 +940,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     showLyrics: false,
     activeSheet: null,
     sheetTrackTarget: null,
+    batchTracksTarget: [],
+    searchFocusSeq: 0,
     toastMessage: null,
+    toastAction: null,
 
     user: null,
     syncStatus: cpSync.status,
+    activeSyncUrl: cpSync.activeBaseUrl,
+    backupSyncUrls: cpSync.getBackupBaseUrls(),
+    musicApiError: null,
     cloudPlaylists: cpSync.mirror.playlists,
+    playlistCovers: {},
     activePlaylistKey: 'queue',
     activePlaylistName: '当前播放',
     activePlaylistTracks: [],
@@ -840,12 +968,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     currentIndex: -1,
     currentTrack: null,
     currentSongData: null,
+    audioInfo: null,
     isPlaying: false,
     isBuffering: false,
     currentTime: 0,
     duration: 0,
     playMode: (safeStorageGet('cp_play_mode') as PlayMode) || 'sequence',
-    quality: musicService.quality,
+    qualities: musicService.qualities,
+    mobileQualities: musicService.mobileQualities,
+    pendingAddCount: cpSync.pendingAddCount,
     actualQualityText: null,
     lyrics: [],
     fluidPalette: DEFAULT_FLUID_PALETTE,
@@ -855,7 +986,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     showVerbatim: readBoolPref('showVerbatim', true),
     showTranslation: readBoolPref('showTranslation', true),
     showRomaji: readBoolPref('showRomaji', true),
-    fluidMotion: readBoolPref('fluidMotion', true),
     fluidPowerSave: readBoolPref('fluidPowerSave', true),
     mobileQualityLimit: readBoolPref('mobileQualityLimit', true),
     preloadNextEnabled: readBoolPref('preloadNextEnabled', true),
@@ -939,19 +1069,64 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         }, 2500);
       }
 
+      void useAppearance.getState().loadWallpaper();
+      void hydratePlaylistCovers(null);
+
       cpSync.addEventListener('status', (e) => {
         const detail = (e as CustomEvent<{ status: SyncStatusType }>).detail;
-        set({ syncStatus: detail.status });
+        set({
+          syncStatus: detail.status,
+          activeSyncUrl: cpSync.activeBaseUrl,
+          pendingAddCount: cpSync.pendingAddCount,
+        });
       });
       cpSync.addEventListener('mirror', () => {
-        set({ cloudPlaylists: [...cpSync.mirror.playlists] });
+        const id = get().activeCloudPlaylistId;
+        const stillExists = id ? cpSync.mirror.playlists.some((p) => p.id === id) : false;
+        const detail = id ? cpSync.mirror.detail[id] : null;
+        if (id && !stillExists) {
+          const fallback = pickFirstOrderedPlaylist(cpSync.mirror.playlists, get().user);
+          set({
+            cloudPlaylists: [...cpSync.mirror.playlists],
+            pendingAddCount: cpSync.pendingAddCount,
+            activeCloudPlaylistId: null,
+            activePlaylistKey: 'queue',
+            activePlaylistName: '当前播放',
+            activePlaylistTracks: [],
+          });
+          syncFavoriteSnapshot();
+          if (fallback) void get().selectCloudPlaylist(fallback.id, false);
+          return;
+        }
+        set({
+          cloudPlaylists: [...cpSync.mirror.playlists],
+          pendingAddCount: cpSync.pendingAddCount,
+          ...(detail ? { activePlaylistTracks: CPSync.toPlayerTracks(detail.tracks), activePlaylistName: detail.name } : {}),
+        });
         syncFavoriteSnapshot();
       });
       cpSync.addEventListener('auth', (e) => {
         const detail = (e as CustomEvent<{ user: AuthUser | null }>).detail;
-        playerAuth.invalidate();
-        preloadCache.invalidate();
-        set({ user: detail.user });
+        const prev = get().user;
+        const userChanged = Boolean(
+          prev && (!detail.user || prev.id !== detail.user.id || prev.username !== detail.user.username),
+        );
+        if (userChanged || (!prev && detail.user)) {
+          playerAuth.invalidate();
+          preloadCache.invalidate();
+        }
+        if (userChanged) {
+          clearAccountView();
+          if (!detail.user && !manualLogoutInProgress) {
+            get().showToast('登录状态已过期，请重新登录');
+          }
+        }
+        set({
+          user: detail.user,
+          activeSyncUrl: cpSync.activeBaseUrl,
+          pendingAddCount: cpSync.pendingAddCount,
+        });
+        void hydratePlaylistCovers(detail.user);
       });
 
       if (typeof document !== 'undefined') {
@@ -962,17 +1137,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
       const restored = await cpSync.restoreSession();
       if (restored) {
-        set({ user: restored, cloudPlaylists: [...cpSync.mirror.playlists] });
+        set({
+          user: restored,
+          activeSyncUrl: cpSync.activeBaseUrl,
+          cloudPlaylists: [...cpSync.mirror.playlists],
+          pendingAddCount: cpSync.pendingAddCount,
+        });
+        void hydratePlaylistCovers(restored);
         void preloadFavoritesDetailIfNeeded();
 
         const pb = cpSync.mirror.playbackState;
-        if (pb?.kind === 'cloud' && pb.playlistId) {
+        if (pb?.kind === 'cloud' && pb.playlistId && cpSync.mirror.playlists.some((p) => p.id === pb.playlistId)) {
           await get().selectCloudPlaylist(pb.playlistId, false);
+          if (get().activeCloudPlaylistId !== pb.playlistId || get().currentTrack) return;
           const tracks = get().activePlaylistTracks;
           const idx = pb.trackId
             ? tracks.findIndex((t) => String(t.id) === String(pb.trackId))
             : pb.trackIndex;
           if (tracks.length > 0) {
+            queueOrigin = { kind: 'cloud', id: pb.playlistId };
             const safeIdx = idx >= 0 && idx < tracks.length ? idx : 0;
             const restoredOrder =
               get().playMode === 'random' && tracks.length > 1
@@ -985,17 +1168,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
               currentTrack: restoredOrder.queue[restoredOrder.currentIndex],
             });
             const cur = restoredOrder.queue[restoredOrder.currentIndex];
-            void extractFluidPalette(cur.cover, `${cur.id}-${cur.name}`).then((palette) => {
+            maybeExtractPalette(cur.cover, `${cur.id}-${cur.name}`, (palette) => {
               if (get().currentTrack === cur) set({ fluidPalette: palette });
             });
           }
-        } else if (cpSync.mirror.playlists.length > 0) {
-          await get().selectCloudPlaylist(cpSync.mirror.playlists[0].id, false);
+        } else {
+          const first = pickFirstOrderedPlaylist(cpSync.mirror.playlists, restored);
+          if (first) await get().selectCloudPlaylist(first.id, false);
         }
       }
     },
 
     setActiveTab: (activeTab) => set({ activeTab: Math.max(0, Math.min(2, activeTab)) }),
+    focusSearchPage: () =>
+      set((s) => ({
+        activeTab: 2,
+        searchFocusSeq: s.searchFocusSeq + 1,
+      })),
     setShowLyrics: (showLyrics) => set({ showLyrics }),
     openSheet: (activeSheet, track = null) => {
       if (activeSheet === 'settings' || activeSheet === 'quality') {
@@ -1006,12 +1195,34 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
       set({ activeSheet, sheetTrackTarget: track });
     },
-    closeSheet: () => set({ activeSheet: null, sheetTrackTarget: null }),
+    openBatchAddSheet: (tracks) => {
+      if (!tracks.length) return;
+      set({ activeSheet: 'batchAdd', batchTracksTarget: tracks });
+    },
+    closeSheet: () => set({ activeSheet: null, sheetTrackTarget: null, batchTracksTarget: [] }),
 
-    showToast: (msg) => {
-      set({ toastMessage: msg });
+    showToast: (msg, opts) => {
+      const action =
+        opts?.actionLabel && opts?.onAction
+          ? { label: opts.actionLabel, onAction: opts.onAction }
+          : null;
+      const duration = opts?.durationMs ?? (action ? 5000 : 2200);
+      set({ toastMessage: msg, toastAction: action });
       if (toastTimer) clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => set({ toastMessage: null }), 2200);
+      toastTimer = setTimeout(() => {
+        toastTimer = null;
+        set({ toastMessage: null, toastAction: null });
+      }, duration);
+    },
+
+    triggerToastAction: () => {
+      const act = get().toastAction;
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      set({ toastMessage: null, toastAction: null });
+      act?.onAction();
     },
 
     dismissFailedOffer: () => set({ failedTrackOffer: null }),
@@ -1020,11 +1231,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const data = await cpSync.login(username.trim(), password);
       playerAuth.invalidate();
       preloadCache.invalidate();
-      set({ user: data.user, cloudPlaylists: [...cpSync.mirror.playlists] });
+      set({
+        user: data.user,
+        activeSyncUrl: cpSync.activeBaseUrl,
+        cloudPlaylists: [...cpSync.mirror.playlists],
+      });
+      void hydratePlaylistCovers(data.user);
       void preloadFavoritesDetailIfNeeded();
       get().showToast(`欢迎回来，${data.user.username}`);
-      if (cpSync.mirror.playlists.length > 0) {
-        await get().selectCloudPlaylist(cpSync.mirror.playlists[0].id, false);
+      const first = pickFirstOrderedPlaylist(cpSync.mirror.playlists, data.user);
+      if (first) {
+        await get().selectCloudPlaylist(first.id, false);
       }
       get().closeSheet();
     },
@@ -1033,48 +1250,106 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const data = await cpSync.register(username.trim(), password, inviteCode?.trim());
       playerAuth.invalidate();
       preloadCache.invalidate();
-      set({ user: data.user, cloudPlaylists: [...cpSync.mirror.playlists] });
+      set({
+        user: data.user,
+        activeSyncUrl: cpSync.activeBaseUrl,
+        cloudPlaylists: [...cpSync.mirror.playlists],
+      });
+      void hydratePlaylistCovers(data.user);
       syncFavoriteSnapshot();
       get().showToast(`注册成功，${data.user.username}`);
       get().closeSheet();
     },
 
     logout: async () => {
-      await cpSync.logout();
-      playerAuth.invalidate();
-      preloadCache.invalidate();
-      set({
-        user: null,
-        cloudPlaylists: [...cpSync.mirror.playlists],
-        favoritePlaylistId: null,
-        favoriteTrackIds: [],
-        savedCloudTrackIds: [],
-        cloudTrackPlaylistMap: {},
-      });
-      get().showToast('已退出登录');
+      manualLogoutInProgress = true;
+      try {
+        await cpSync.logout();
+        if (get().user) clearAccountView();
+        playerAuth.invalidate();
+        preloadCache.invalidate();
+        set({
+          user: null,
+          activeSyncUrl: cpSync.activeBaseUrl,
+          cloudPlaylists: [...cpSync.mirror.playlists],
+          playlistCovers: {},
+          favoritePlaylistId: null,
+          favoriteTrackIds: [],
+          savedCloudTrackIds: [],
+          cloudTrackPlaylistMap: {},
+        });
+        get().showToast('已退出登录');
+      } finally {
+        manualLogoutInProgress = false;
+      }
     },
 
     refreshCloudPlaylists: async () => {
       try {
         await cpSync.refreshAll();
-        set({ cloudPlaylists: [...cpSync.mirror.playlists] });
+        set({
+          cloudPlaylists: [...cpSync.mirror.playlists],
+          activeSyncUrl: cpSync.activeBaseUrl,
+          pendingAddCount: cpSync.pendingAddCount,
+        });
         void preloadFavoritesDetailIfNeeded();
         const curCloudId = get().activeCloudPlaylistId;
-        if (curCloudId) {
+        if (curCloudId && cpSync.mirror.playlists.some((p) => p.id === curCloudId)) {
           await get().selectCloudPlaylist(curCloudId, true);
         }
-        get().showToast('云歌单已同步');
+        get().showToast(
+          cpSync.status === 'offline'
+            ? '同步服务暂不可用，正在使用本地歌单'
+            : cpSync.pendingAddCount
+              ? `还有 ${cpSync.pendingAddCount} 首待同步，请检查冲突处理`
+              : '云歌单已同步',
+        );
       } catch (err) {
-        get().showToast(err instanceof Error ? err.message : '同步失败');
+        get().showToast(err instanceof Error ? err.message : '同步服务异常');
       }
     },
 
-    updateEndpoints: (apiBase, syncApi) => {
+    resolveSyncConflict: async (action, playlistId) => {
+      try {
+        if (playlistId) {
+          await cpSync.resolvePendingConflict(playlistId, action);
+        } else {
+          await cpSync.resolveAllPendingConflicts(action);
+        }
+        set({
+          cloudPlaylists: [...cpSync.mirror.playlists],
+          pendingAddCount: cpSync.pendingAddCount,
+          syncStatus: cpSync.status,
+        });
+        syncFavoriteSnapshot();
+        get().showToast(action === 'merge' ? '已将暂存收藏合并到云端' : '已放弃暂存的冲突收藏');
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : '处理同步冲突失败');
+      }
+    },
+
+    updateEndpoints: (apiBase, syncApi, backupSyncApis) => {
       musicService.setBaseUrl(apiBase);
       cpSync.setBaseUrl(syncApi);
+      if (backupSyncApis !== undefined) {
+        cpSync.setBackupBaseUrls(backupSyncApis);
+      }
       playerAuth.setSyncBase(cpSync.baseUrl);
       preloadCache.invalidate();
+      set({
+        activeSyncUrl: cpSync.activeBaseUrl,
+        backupSyncUrls: cpSync.getBackupBaseUrls(),
+      });
       get().showToast('接口地址已更新');
+    },
+
+    setBackupSyncUrls: (urls) => {
+      cpSync.setBackupBaseUrls(urls);
+      set({
+        backupSyncUrls: cpSync.getBackupBaseUrls(),
+        activeSyncUrl: cpSync.activeBaseUrl,
+      });
+      get().showToast('同步备用节点已保存');
     },
 
     setPreference: (key, value) => {
@@ -1263,9 +1538,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     selectCloudPlaylist: async (id, force = false) => {
+      const request = ++selectionSeq;
       set({ loadingPlaylist: true });
       try {
         const detail: PlaylistDetail = await cpSync.getPlaylist(id, force);
+        if (request !== selectionSeq) return;
         const tracks = CPSync.toPlayerTracks(detail.tracks);
         set({
           activePlaylistKey: `cloud:${detail.id}`,
@@ -1277,6 +1554,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         });
         syncFavoriteSnapshot(cpSync.mirror.playlists, { playlistId: detail.id, tracks });
       } catch (err) {
+        if (request !== selectionSeq) return;
         set({ loadingPlaylist: false });
         get().showToast(err instanceof Error ? err.message : '加载云歌单失败');
       }
@@ -1286,6 +1564,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       try {
         const list = await musicService.fetchQQPlaylist(input, signal, progress);
         if (signal.aborted || get().activeSheet !== 'importPlaylist') return;
+        ++selectionSeq;
         set({
           activePlaylistKey: `qq:${list.id}`,
           activePlaylistName: list.name,
@@ -1318,9 +1597,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         return;
       }
 
+      const request = ++selectionSeq;
       set({ loadingPlaylist: true });
       try {
         const cached = await getCachedPlaylist(listId);
+        if (request !== selectionSeq) return;
         if (cached && cached.songs.length > 0) {
           set({
             activePlaylistKey: `netease:${listId}`,
@@ -1333,6 +1614,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         }
 
         const fresh = await musicService.fetchNeteasePlaylist(listId);
+        if (request !== selectionSeq) return;
         if (fresh.tracks.length === 0) {
           throw new Error('该歌单为空或无访问权限');
         }
@@ -1348,6 +1630,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         get().closeSheet();
         get().showToast(`已加载「${fresh.name}」(${fresh.tracks.length} 首)`);
       } catch (err) {
+        if (request !== selectionSeq) return;
         set({ loadingPlaylist: false });
         const msg = err instanceof Error ? err.message : '导入网易云歌单失败';
         get().showToast(msg);
@@ -1360,6 +1643,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (!trimmed) return;
       try {
         const created = await cpSync.createPlaylist({ name: trimmed, tracks: [] });
+        recordRecentPlaylist(get().user, created.id);
         set({ cloudPlaylists: [...cpSync.mirror.playlists] });
         syncFavoriteSnapshot();
         await get().selectCloudPlaylist(created.id);
@@ -1383,6 +1667,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
       try {
         const created = await cpSync.createPlaylist({ name: trimmed, tracks: [track] });
+        recordRecentPlaylist(get().user, created.id);
         set({ cloudPlaylists: [...cpSync.mirror.playlists] });
         syncFavoriteSnapshot(cpSync.mirror.playlists, {
           playlistId: created.id,
@@ -1470,24 +1755,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     addTrackToCloudPlaylist: async (playlistId, track) => {
+      await get().addTracksToCloudPlaylist(playlistId, [track]);
+    },
+
+    addTracksToCloudPlaylist: async (playlistId, tracks) => {
+      if (!tracks.length) return false;
       try {
-        const res = await cpSync.addTracks(playlistId, [track]);
-        set({ cloudPlaylists: [...cpSync.mirror.playlists] });
+        const res = await cpSync.addTracks(playlistId, tracks.map(t => ({ ...t, cover: t.cover || musicService.cachedCover(t.id) || '' })));
+        recordRecentPlaylist(get().user, playlistId);
+        set({ cloudPlaylists: [...cpSync.mirror.playlists], pendingAddCount: cpSync.pendingAddCount });
         if (get().activeCloudPlaylistId === playlistId && res.playlist) {
           set({ activePlaylistTracks: CPSync.toPlayerTracks(res.playlist.tracks) });
         }
         syncFavoriteSnapshot();
         const plName = cpSync.mirror.playlists.find((p) => p.id === playlistId)?.name;
-        get().showToast(plName ? `已加入「${plName}」` : '已加入歌单');
+        if (res.added === 0 && !res.queued) {
+          get().showToast(plName ? `歌曲已在「${plName}」中` : '歌曲已在歌单中');
+        } else {
+          get().showToast(res.queued ? '已暂存，联网后同步' : plName ? `已加入「${plName}」` : '已加入歌单');
+        }
+        return true;
       } catch (err) {
         get().showToast(err instanceof Error ? err.message : '添加失败');
+        return false;
       }
     },
 
     removeTrackFromCloudPlaylist: async (playlistId, trackId) => {
+      const existingDetail = cpSync.mirror.detail[playlistId];
+      const existingSync = existingDetail?.tracks.find((t) => String(t.id) === String(trackId));
+      const backupTrack: Track | null = existingSync ? CPSync.toPlayerTracks([existingSync])[0] : null;
       try {
         const res = await cpSync.removeTrack(playlistId, trackId);
-        set({ cloudPlaylists: [...cpSync.mirror.playlists] });
+        set({ cloudPlaylists: [...cpSync.mirror.playlists], pendingAddCount: cpSync.pendingAddCount });
         if (get().activeCloudPlaylistId === playlistId) {
           set({
             activePlaylistTracks: res.playlist ? CPSync.toPlayerTracks(res.playlist.tracks) : [],
@@ -1495,31 +1795,120 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         }
         syncFavoriteSnapshot();
         const plName = cpSync.mirror.playlists.find((p) => p.id === playlistId)?.name;
-        get().showToast(plName ? `已从「${plName}」移除` : '已从歌单移除');
+        get().showToast(
+          plName ? `已从「${plName}」移除` : '已从歌单移除',
+          backupTrack
+            ? {
+                actionLabel: '撤销',
+                durationMs: 5000,
+                onAction: () => {
+                  void get().addTracksToCloudPlaylist(playlistId, [backupTrack]);
+                },
+              }
+            : undefined,
+        );
       } catch (err) {
         get().showToast(err instanceof Error ? err.message : '移除失败');
+      }
+    },
+
+    removeTracksFromCloudPlaylist: async (playlistId, trackIds) => {
+      if (!trackIds.length) return false;
+      try {
+        const detail = await cpSync.getPlaylist(playlistId);
+        const dropSet = new Set(trackIds.map((id) => String(id)));
+        const removedSync = detail.tracks.filter((t) => dropSet.has(String(t.id)));
+        if (!removedSync.length) return false;
+        const remaining = detail.tracks.filter((t) => !dropSet.has(String(t.id)));
+        const updated = await cpSync.updatePlaylist(playlistId, { tracks: remaining }, detail.version);
+        set({ cloudPlaylists: [...cpSync.mirror.playlists], pendingAddCount: cpSync.pendingAddCount });
+        if (get().activeCloudPlaylistId === playlistId) {
+          set({ activePlaylistTracks: CPSync.toPlayerTracks(updated.tracks) });
+        }
+        syncFavoriteSnapshot();
+        const backupTracks = CPSync.toPlayerTracks(removedSync);
+        get().showToast(`已移出 ${backupTracks.length} 首歌曲`, {
+          actionLabel: '撤销',
+          durationMs: 5000,
+          onAction: () => {
+            void get().addTracksToCloudPlaylist(playlistId, backupTracks);
+          },
+        });
+        return true;
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : '批量移除失败');
+        return false;
       }
     },
 
     removeTrackFromActivePlaylist: async (trackId) => {
       const cloudId = get().activeCloudPlaylistId;
       if (cloudId) {
-        try {
-          const res = await cpSync.removeTrack(cloudId, trackId);
-          set({
-            cloudPlaylists: [...cpSync.mirror.playlists],
-            activePlaylistTracks: res.playlist ? CPSync.toPlayerTracks(res.playlist.tracks) : [],
-          });
-          syncFavoriteSnapshot();
-          get().showToast('已从歌单移除');
-        } catch (err) {
-          get().showToast(err instanceof Error ? err.message : '移除失败');
-        }
+        await get().removeTrackFromCloudPlaylist(cloudId, trackId);
       } else {
-        const filtered = get().activePlaylistTracks.filter((t) => String(t.id) !== String(trackId));
+        const prevList = get().activePlaylistTracks;
+        const idx = prevList.findIndex((t) => String(t.id) === String(trackId));
+        if (idx < 0) return;
+        const removed = prevList[idx];
+        const filtered = prevList.filter((_, i) => i !== idx);
         set({ activePlaylistTracks: filtered });
-        get().showToast('已从列表移除');
+        get().showToast('已从列表移除', {
+          actionLabel: '撤销',
+          durationMs: 5000,
+          onAction: () => {
+            const cur = [...get().activePlaylistTracks];
+            if (!cur.some((t) => String(t.id) === String(removed.id))) {
+              cur.splice(Math.min(idx, cur.length), 0, removed);
+              set({ activePlaylistTracks: cur });
+            }
+          },
+        });
       }
+    },
+
+    reorderCloudPlaylistTrack: async (playlistId, fromIndex, toIndex) => {
+      if (fromIndex === toIndex) return false;
+      try {
+        const detail = await cpSync.getPlaylist(playlistId);
+        if (
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= detail.tracks.length ||
+          toIndex >= detail.tracks.length
+        ) {
+          return false;
+        }
+        const nextTracks = [...detail.tracks];
+        const [moved] = nextTracks.splice(fromIndex, 1);
+        nextTracks.splice(toIndex, 0, moved);
+        const updated = await cpSync.updatePlaylist(playlistId, { tracks: nextTracks }, detail.version);
+        set({ cloudPlaylists: [...cpSync.mirror.playlists] });
+        if (get().activeCloudPlaylistId === playlistId) {
+          set({ activePlaylistTracks: CPSync.toPlayerTracks(updated.tracks) });
+        }
+        return true;
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : '调整顺序失败');
+        return false;
+      }
+    },
+
+    setPlaylistCover: async (playlistId, dataUrl) => {
+      const key = `${playlistCoverPrefix(get().user)}${playlistId}`;
+      await setMediaAsset(key, dataUrl);
+      set((s) => ({ playlistCovers: { ...s.playlistCovers, [playlistId]: dataUrl } }));
+      get().showToast('歌单自定义封面已更新');
+    },
+
+    clearPlaylistCover: async (playlistId) => {
+      const key = `${playlistCoverPrefix(get().user)}${playlistId}`;
+      await deleteMediaAsset(key);
+      set((s) => {
+        const next = { ...s.playlistCovers };
+        delete next[playlistId];
+        return { playlistCovers: next };
+      });
+      get().showToast('已恢复默认歌单封面');
     },
 
     toggleFavorite: async (track) => {
@@ -1552,13 +1941,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           }
           get().showToast('已取消喜欢');
         } else {
-          const res = await cpSync.addTracks(favId, [track]);
-          set({ cloudPlaylists: [...cpSync.mirror.playlists] });
-          syncFavoriteSnapshot();
-          if (get().activeCloudPlaylistId === favId && res.playlist) {
-            set({ activePlaylistTracks: CPSync.toPlayerTracks(res.playlist.tracks) });
-          }
-          get().showToast('已添加到我喜欢的音乐');
+          await get().addTrackToCloudPlaylist(favId, track);
         }
       } catch (err) {
         get().showToast(err instanceof Error ? err.message : '收藏操作失败');
@@ -1567,6 +1950,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     playTrackList: async (tracks, index, meta) => {
       if (!tracks.length) return;
+      const cloudId = meta?.playlistId || get().activeCloudPlaylistId;
+      const neteaseId = meta?.sourceId || get().activeNeteasePlaylistId;
+      queueOrigin = meta?.kind === 'history' ? null
+        : cloudId ? { kind: 'cloud', id: cloudId }
+        : neteaseId ? { kind: 'netease', id: neteaseId } : null;
       const safeIdx = Math.max(0, Math.min(tracks.length - 1, index));
       const isRandom = get().playMode === 'random' && tracks.length > 1;
       const nextOrder = isRandom
@@ -1655,15 +2043,71 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       get().showToast(`已添加到下一首播放 · ${track.name}`);
     },
 
+    enqueueTracksNext: (tracks) => {
+      if (!tracks.length) return;
+      const q = [...get().queue];
+      const orig = [...get().originalQueue];
+      const curTrackId = get().currentTrack ? String(get().currentTrack?.id) : null;
+      const incoming = tracks.filter((t) => String(t.id) !== curTrackId);
+      if (!incoming.length) return;
+      const incomingIds = new Set(incoming.map((t) => String(t.id)));
+      const cleaned = q.filter((t) => !incomingIds.has(String(t.id)));
+      const nextCurIdx = curTrackId
+        ? cleaned.findIndex((t) => String(t.id) === curTrackId)
+        : -1;
+      const insertAt = nextCurIdx >= 0 ? nextCurIdx + 1 : cleaned.length;
+      cleaned.splice(insertAt, 0, ...incoming);
+      for (const t of incoming) {
+        if (!orig.some((o) => String(o.id) === String(t.id))) orig.push(t);
+      }
+      set({
+        queue: cleaned,
+        originalQueue: orig,
+        currentIndex: nextCurIdx >= 0 ? nextCurIdx : get().currentIndex,
+      });
+      scheduleNextPreload(200);
+      get().showToast(`已将 ${incoming.length} 首加入下一首播放`);
+    },
+
     removeFromQueue: (index) => {
       const st = get();
       if (index < 0 || index >= st.queue.length) return;
+      const removed = st.queue[index];
+      const undoRemove = () => {
+        const cur = get();
+        if (cur.queue.some((t) => String(t.id) === String(removed.id))) return;
+        const restored = [...cur.queue];
+        const insertAt = Math.min(index, restored.length);
+        restored.splice(insertAt, 0, removed);
+        const restoredOrig = [...cur.originalQueue];
+        if (!restoredOrig.some((t) => String(t.id) === String(removed.id))) {
+          restoredOrig.splice(Math.min(index, restoredOrig.length), 0, removed);
+        }
+        const nextCurIdx =
+          cur.currentIndex < 0
+            ? 0
+            : insertAt <= cur.currentIndex
+              ? cur.currentIndex + 1
+              : cur.currentIndex;
+        set({
+          queue: restored,
+          originalQueue: restoredOrig,
+          currentIndex: nextCurIdx,
+          currentTrack: cur.currentTrack ?? restored[nextCurIdx] ?? null,
+        });
+        scheduleNextPreload(200);
+      };
+
       if (st.queue.length === 1) {
-        st.clearQueue();
+        st.clearQueue({ silent: true });
+        get().showToast(`已移出「${removed.name}」`, {
+          actionLabel: '撤销',
+          durationMs: 5000,
+          onAction: undoRemove,
+        });
         return;
       }
 
-      const removed = st.queue[index];
       const nextQueue = st.queue.filter((_, i) => i !== index);
       const nextOrig = st.originalQueue.filter((t) => String(t.id) !== String(removed.id));
 
@@ -1674,10 +2118,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           currentIndex: st.currentIndex - 1,
         });
         scheduleNextPreload(200);
-        return;
-      }
-
-      if (index === st.currentIndex) {
+      } else if (index === st.currentIndex) {
         const nextIdx = Math.min(index, nextQueue.length - 1);
         set({
           queue: nextQueue,
@@ -1685,17 +2126,49 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           currentIndex: nextIdx,
         });
         void loadSongAt(nextQueue[nextIdx], 0);
+      } else {
+        set({ queue: nextQueue, originalQueue: nextOrig });
+        scheduleNextPreload(200);
+      }
+      get().showToast(`已移出「${removed.name}」`, {
+        actionLabel: '撤销',
+        durationMs: 5000,
+        onAction: undoRemove,
+      });
+    },
+
+    reorderQueueTrack: (fromIndex, toIndex) => {
+      const st = get();
+      if (
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= st.queue.length ||
+        toIndex >= st.queue.length
+      ) {
         return;
       }
-
-      set({ queue: nextQueue, originalQueue: nextOrig });
+      const nextQueue = [...st.queue];
+      const [moved] = nextQueue.splice(fromIndex, 1);
+      nextQueue.splice(toIndex, 0, moved);
+      const curId = st.currentTrack ? String(st.currentTrack.id) : null;
+      const nextCurIdx = curId
+        ? nextQueue.findIndex((t) => String(t.id) === curId)
+        : st.currentIndex;
+      set({
+        queue: nextQueue,
+        originalQueue: st.playMode === 'random' ? st.originalQueue : nextQueue,
+        currentIndex: nextCurIdx >= 0 ? nextCurIdx : st.currentIndex,
+      });
       scheduleNextPreload(200);
     },
 
-    clearQueue: () => {
+    clearQueue: (opts) => {
+      queueOrigin = null;
       ++songRequestSeq;
       lastPreloadRefreshSeq = -1;
       consecutiveAutoSkipErrors = 0;
+      latestNativeAudioInfo = null;
       if (autoSkipTimerId) {
         clearTimeout(autoSkipTimerId);
         autoSkipTimerId = null;
@@ -1711,6 +2184,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         currentIndex: -1,
         currentTrack: null,
         currentSongData: null,
+        audioInfo: null,
         isPlaying: false,
         isBuffering: false,
         currentTime: 0,
@@ -1719,7 +2193,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         actualQualityText: null,
         failedTrackOffer: null,
       });
-      get().showToast('已清空播放队列');
+      if (!opts?.silent) get().showToast('已清空播放队列');
     },
 
     switchSourceForTrack: (track) => {
@@ -1749,7 +2223,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         }
         return;
       }
-      if (!st.currentSongData || !st.currentSongData.url) {
+      if (!st.currentSongData || !st.currentSongData.url || (!st.isPlaying &&
+          st.currentSongData.requestedLevel !== effectiveQualityForStore(st.currentTrack.id))) {
         await loadSongAt(st.currentTrack, st.currentTime);
         return;
       }
@@ -1838,17 +2313,55 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       get().showToast(`播放模式 · ${labels[next]}`);
     },
 
-    setQuality: async (q) => {
-      musicService.setQuality(q);
-      set({ quality: q });
+    setQuality: async (q, source = songSourceOf(get().currentTrack?.id)) => {
+      const prev = get().qualities[source];
+      musicService.setQuality(q, source);
+      const next = musicService.qualities[source];
+      set({ qualities: musicService.qualities });
       get().closeSheet();
-      const { currentTrack, currentTime } = get();
-      if (currentTrack && songSourceOf(currentTrack.id) !== 'kg') {
+      if (prev === next) {
+        get().showToast('已是当前音质');
+        return;
+      }
+      const { currentTrack, currentTime, isPlaying } = get();
+      if (currentTrack && songSourceOf(currentTrack.id) === source && (isPlaying || get().isBuffering || !get().currentSongData)) {
         get().showToast('正在切换音质并无感续播...');
         await loadSongAt(currentTrack, currentTime);
       } else {
         scheduleNextPreload(200);
         get().showToast('音质偏好已保存');
+      }
+    },
+
+    setMobileQuality: async (q, source = songSourceOf(get().currentTrack?.id)) => {
+      musicService.setMobileQuality(q, source);
+      set({ mobileQualities: musicService.mobileQualities });
+      const { currentTrack, currentTime, isPlaying, isMeteredNetwork, mobileQualityLimit } = get();
+      if (
+        isMeteredNetwork &&
+        mobileQualityLimit &&
+        currentTrack &&
+        songSourceOf(currentTrack.id) === source &&
+        (isPlaying || get().isBuffering)
+      ) {
+        get().showToast('移动网络音质已切换并续播...');
+        await loadSongAt(currentTrack, currentTime);
+      } else {
+        scheduleNextPreload(200);
+        get().showToast('移动网络音质偏好已保存');
+      }
+    },
+
+    cycleQualityForCurrentSource: async () => {
+      const st = get();
+      const source = st.currentTrack ? songSourceOf(st.currentTrack.id) : st.searchSource;
+      const curEffective = effectiveQualityForStore(st.currentTrack?.id ?? (source === 'wy' ? '1' : `${source}:1`));
+      const idx = QUICK_QUALITY_CYCLE.indexOf(curEffective);
+      const next = QUICK_QUALITY_CYCLE[(idx + 1) % QUICK_QUALITY_CYCLE.length];
+      if (st.isMeteredNetwork && st.mobileQualityLimit) {
+        await st.setMobileQuality(next, source);
+      } else {
+        await st.setQuality(next, source);
       }
     },
 
@@ -1879,7 +2392,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       });
       try {
         if (src === 'wy' && /^\d{5,}$/.test(q)) {
-          const song = await musicService.getSong(q, effectiveQualityForStore(), controller.signal);
+          const song = await musicService.getSong(q, effectiveQualityForStore(q), controller.signal);
           set({
             searching: false,
             searchResults: [

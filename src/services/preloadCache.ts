@@ -11,18 +11,27 @@ const HIGH_BITRATE_LEVELS = new Set<string>([
 
 /**
  * Resolves the effective API quality level after applying optional mobile-network
- * bandwidth protection (clamps FLAC/Hi-Res/Master down to 320k `exhigh` on metered cellular).
+ * bandwidth protection. When `mobilePreferred` is provided (and not `'auto'`),
+ * metered cellular uses that per-source preference; otherwise high-bitrate tiers
+ * are clamped down to 320k `exhigh`.
  */
 export function resolveEffectiveQuality(
   preferred: QualityLevel,
   isMeteredNetwork: boolean,
   mobileQualityLimit: boolean,
+  mobilePreferred?: QualityLevel,
 ): Exclude<QualityLevel, 'auto'> {
-  const resolved = resolveQualityLevel(preferred);
-  if (isMeteredNetwork && mobileQualityLimit && HIGH_BITRATE_LEVELS.has(resolved)) {
-    return 'exhigh';
+  if (isMeteredNetwork && mobileQualityLimit) {
+    if (mobilePreferred && mobilePreferred !== 'auto') {
+      return resolveQualityLevel(mobilePreferred);
+    }
+    const resolved = resolveQualityLevel(preferred);
+    if (HIGH_BITRATE_LEVELS.has(resolved)) {
+      return 'exhigh';
+    }
+    return resolved;
   }
-  return resolved;
+  return resolveQualityLevel(preferred);
 }
 
 /**
@@ -37,10 +46,10 @@ export function buildAudioCacheKey(
   return `cplayer:track:${cleanId}:${cleanQ}`;
 }
 
-// A QQ request may be downgraded. Never cache lower-quality bytes as Master.
-export function playbackCacheKey(data: SongPlaybackData, fallback = data.source): string {
-  const actual = String(data.id).startsWith('qq:') && data.level;
-  return buildAudioCacheKey(data.id, actual || data.requestedLevel || fallback);
+// A request may be downgraded on any source (WY/QQ). Never cache lower-quality bytes under a higher tier.
+export function playbackCacheKey(data: SongPlaybackData, fallback?: string): string {
+  const actual = typeof data.level === 'string' && data.level.trim() ? data.level.trim() : null;
+  return buildAudioCacheKey(data.id, actual || data.requestedLevel || fallback || 'default');
 }
 
 interface PreloadEntry {

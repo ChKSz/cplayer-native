@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { nativeFetch, type CPlayerNativeHttpApi, type NativeHttpCallbacks } from '../services/transport';
+import {
+  nativeFetch,
+  resolveShortLinkRedirect,
+  type CPlayerNativeHttpApi,
+  type NativeHttpCallbacks,
+} from '../services/transport';
+import { extractQqShortLink, MusicService, qqPlaylistId } from '../services/musicApi';
 
 interface RecordedNativeCall {
   reqId: string;
@@ -12,13 +18,33 @@ interface RecordedNativeCall {
 }
 
 interface MockWindow {
+  localStorage?: Storage;
   CPlayerNativeHttp?: CPlayerNativeHttpApi;
   __cplayerNativeHttp?: NativeHttpCallbacks;
   __TAURI_INTERNALS__?: unknown;
 }
 
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
 const originalFetch = globalThis.fetch;
+
+function createStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  } as Storage;
+}
 
 function installMockWindow(mockWin: MockWindow) {
   Object.defineProperty(globalThis, 'window', {
@@ -64,6 +90,11 @@ afterEach(() => {
     Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
   } else {
     delete (globalThis as { window?: unknown }).window;
+  }
+  if (originalLocalStorageDescriptor) {
+    Object.defineProperty(globalThis, 'localStorage', originalLocalStorageDescriptor);
+  } else {
+    delete (globalThis as { localStorage?: unknown }).localStorage;
   }
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
@@ -222,5 +253,178 @@ describe('nativeFetch multi-mode HTTP transport', () => {
     const res = await nativeFetch('https://api.chksz.com/api/163_search', { method: 'GET' });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(await res.text()).toBe('browser-ok');
+  });
+});
+
+describe('QQ short link extraction, redirect allowlist security, and playlist expansion', () => {
+  it('extractQqShortLink extracts and upgrades c6.y.qq.com short links while keeping qqPlaylistId strict', () => {
+    expect(extractQqShortLink('分享歌单 http://c6.y.qq.com/base/fcgi-bin/u?__=abc123！')).toBe(
+      'https://c6.y.qq.com/base/fcgi-bin/u?__=abc123',
+    );
+    expect(extractQqShortLink('https://c6.y.qq.com/base/fcgi-bin/u?__=xyz')).toBe(
+      'https://c6.y.qq.com/base/fcgi-bin/u?__=xyz',
+    );
+    expect(extractQqShortLink('https://c6.y.qq.com.evil.invalid/base/fcgi-bin/u?__=abc')).toBeNull();
+    expect(extractQqShortLink('https://evil.example.com/u?__=abc')).toBeNull();
+    expect(qqPlaylistId('https://c6.y.qq.com/base/fcgi-bin/u?__=abc')).toBeNull();
+  });
+
+  it('resolveShortLinkRedirect enforces strict host allowlist and upgrades http to https', async () => {
+    const redirectCalls: { reqId: string; url: string }[] = [];
+    const mockWin: MockWindow = {};
+    mockWin.CPlayerNativeHttp = {
+      isAvailable: () => true,
+      request: vi.fn(),
+      abort: vi.fn(),
+      resolveRedirect: (reqId, url) => {
+        redirectCalls.push({ reqId, url });
+        queueMicrotask(() => {
+          mockWin.__cplayerNativeHttp?.onResolve(
+            reqId,
+            JSON.stringify({
+              status: 200,
+              headers: {},
+              body: 'https://i.y.qq.com/n2/m/share/details/taoge.html?id=987654321',
+            }),
+          );
+        });
+      },
+    };
+    installMockWindow(mockWin);
+
+    // Arbitrary or spoofed hosts MUST be rejected without hitting native bridge
+    expect(await resolveShortLinkRedirect('https://evil.example.com/redirect')).toBeNull();
+    expect(await resolveShortLinkRedirect('https://c6.y.qq.com.evil.com/u')).toBeNull();
+    expect(await resolveShortLinkRedirect('https://user:pass@c6.y.qq.com/u')).toBeNull();
+    expect(await resolveShortLinkRedirect('https://c6.y.qq.com:8443/u')).toBeNull();
+    expect(await resolveShortLinkRedirect('javascript:alert(1)')).toBeNull();
+    expect(redirectCalls).toHaveLength(0);
+
+    // Allowlisted host upgrades http -> https and resolves final URL
+    const resolved = await resolveShortLinkRedirect('http://c6.y.qq.com/base/fcgi-bin/u?__=abc');
+    expect(redirectCalls).toHaveLength(1);
+    expect(redirectCalls[0].url).toBe('https://c6.y.qq.com/base/fcgi-bin/u?__=abc');
+    expect(resolved).toBe('https://i.y.qq.com/n2/m/share/details/taoge.html?id=987654321');
+  });
+
+  it('fetchQQPlaylist auto-expands c6.y.qq.com short link and reports clear error when expansion fails', async () => {
+    const storage = createStorage();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: storage,
+      configurable: true,
+      writable: true,
+    });
+
+    const mockWin: MockWindow = { localStorage: storage };
+    mockWin.CPlayerNativeHttp = {
+      isAvailable: () => true,
+      request: vi.fn(),
+      abort: vi.fn(),
+      resolveRedirect: (reqId) => {
+        queueMicrotask(() => {
+          mockWin.__cplayerNativeHttp?.onResolve(
+            reqId,
+            JSON.stringify({
+              status: 200,
+              headers: {},
+              body: 'https://y.qq.com/n/ryqq/playlist/556677',
+            }),
+          );
+        });
+      },
+    };
+    installMockWindow(mockWin);
+
+    const svc = new MusicService();
+    const fetchSpy = vi.spyOn(svc.auth, 'fetch').mockResolvedValueOnce(
+      Response.json({
+        data: {
+          id: 556677,
+          name: '短链歌单',
+          tracks: [{ mid: 'm1', name: 'Song 1', singer: 'Singer 1', cover: 'https://example.invalid/1.jpg' }],
+          pagination: { offset: 0, hasMore: false, nextOffset: null },
+        },
+      }),
+    );
+
+    const result = await svc.fetchQQPlaylist(
+      '分享歌单 https://c6.y.qq.com/base/fcgi-bin/u?__=short1',
+      new AbortController().signal,
+    );
+    expect(result.id).toBe('556677');
+    expect(result.name).toBe('短链歌单');
+    expect(result.tracks).toHaveLength(1);
+    expect(result.tracks[0].id).toBe('qq:m1');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Plain browser without native redirect resolver throws clear user-facing error
+    installMockWindow({ localStorage: storage });
+    await expect(
+      svc.fetchQQPlaylist('https://c6.y.qq.com/base/fcgi-bin/u?__=short2', new AbortController().signal),
+    ).rejects.toThrow('QQ 音乐短链接展开失败，请稍后重试或用浏览器打开后复制完整链接');
+  });
+
+  it('preserves real format and fileSize metadata from WY, QQ, and KG responses without guessing sampleRate/bitDepth', async () => {
+    const storage = createStorage();
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: storage,
+      configurable: true,
+      writable: true,
+    });
+    installMockWindow({ localStorage: storage });
+
+    const svc = new MusicService();
+    vi.spyOn(svc.auth, 'fetch')
+      .mockResolvedValueOnce(
+        Response.json({
+          code: 200,
+          data: {
+            id: 101,
+            url: 'http://cdn.example.com/song.flac?auth=1',
+            name: 'WY Song',
+            artist: 'WY Artist',
+            level: 'lossless',
+            br: 999000,
+            size: 32500123,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          mid: 'qq1',
+          url: 'https://cdn.example.com/F000qq1.flac',
+          name: 'QQ Song',
+          singer: 'QQ Artist',
+          lrc: '[00:00]hi',
+          bitrate: 'flac',
+          format: 'flac',
+          size: 28000000,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          code: 200,
+          data: {
+            streamUrl: 'https://cdn.example.com/kg1.mp3',
+            songName: 'KG Song',
+            singerName: 'KG Artist',
+            extName: 'mp3',
+            bitRate: 320000,
+            fileSize: 9800000,
+          },
+        }),
+      );
+
+    const wy = await svc.getSong(101);
+    expect(wy.format).toBe('FLAC');
+    expect(wy.fileSize).toBe(32500123);
+
+    const qq = await svc.getSong('qq:qq1');
+    expect(qq.format).toBe('FLAC');
+    expect(qq.fileSize).toBe(28000000);
+
+    const kg = await svc.getSong('kg:kg1');
+    expect(kg.format).toBe('MP3');
+    expect(kg.fileSize).toBe(9800000);
   });
 });

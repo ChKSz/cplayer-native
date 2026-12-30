@@ -1,8 +1,9 @@
 import { MediaRecovery, type AudioTargetLike } from '../services/mediaRecovery';
 import { playbackCacheKey } from '../services/preloadCache';
-import type { SongPlaybackData } from '../types/music';
+import type { AudioStreamInfo, SongPlaybackData } from '../types/music';
 import {
   getNativeMediaApi,
+  parseNativeAudioInfo,
   registerNativeMediaBridge,
   type CPlayerNativeMediaApi,
 } from './nativeMediaBridge';
@@ -18,7 +19,10 @@ export interface AudioEngineCallbacks {
   resolveExpiredSong: (id: string | number) => Promise<SongPlaybackData>;
   onNativeTrackTransition?: (trackId: string) => void;
   onNativeSleepTimerFired?: (mode: 'timed' | 'track') => void;
+  onAudioInfo?: (info: AudioStreamInfo | null) => void;
 }
+
+export type AudioEngineOptions = AudioEngineCallbacks;
 
 class NativeAudioProxy extends EventTarget implements AudioTargetLike {
   public currentTime = 0;
@@ -39,6 +43,7 @@ export class AudioEngine {
   private unregisterBridge: (() => void) | null = null;
 
   private recovery: MediaRecovery<SongPlaybackData>;
+  private nativeProxy: NativeAudioProxy | null = null;
   private currentData: SongPlaybackData | null = null;
   private callbacks: AudioEngineCallbacks;
 
@@ -48,12 +53,19 @@ export class AudioEngine {
   private nativeSyncedAtPerf = 0;
   private nativeDurationSec = 0;
 
+  // MediaRecovery guards for Android ExoPlayer error ordering & single-attempt enforcement
+  private nativeExplicitlyPaused = false;
+  private nativePlayIntent = false;
+  private nativeLastPlayingAt = 0;
+  private recoveryDispatchedForTrack = false;
+
   constructor(callbacks: AudioEngineCallbacks) {
     this.callbacks = callbacks;
     this.nativeApi = getNativeMediaApi();
 
     if (this.nativeApi) {
       const proxy = new NativeAudioProxy();
+      this.nativeProxy = proxy;
 
       this.recovery = new MediaRecovery<SongPlaybackData>(proxy, {
         snapshot: () => this.currentData,
@@ -62,6 +74,9 @@ export class AudioEngine {
         restore: async (fresh, time, wasPlaying) => {
           this.currentData = fresh;
           const cacheKey = playbackCacheKey(fresh);
+          this.nativeExplicitlyPaused = !wasPlaying;
+          this.nativePlayIntent = wasPlaying;
+          if (wasPlaying) this.nativeLastPlayingAt = Date.now();
           this.nativeApi?.loadAndPlay(
             String(fresh.id),
             fresh.url,
@@ -91,10 +106,24 @@ export class AudioEngine {
           this.nativeSyncedAtPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
           this.nativeDurationSec = durSec;
 
+          if (playing) {
+            this.nativeExplicitlyPaused = false;
+            this.nativePlayIntent = true;
+            this.nativeLastPlayingAt = Date.now();
+          } else if (buffering && !this.nativeExplicitlyPaused && this.nativePlayIntent) {
+            this.nativeLastPlayingAt = Date.now();
+          } else if (!buffering) {
+            this.nativePlayIntent = false;
+          }
+
           proxy.currentTime = posSec;
           proxy.error = null;
           proxy.dispatchEvent(new Event('timeupdate'));
-          proxy.dispatchEvent(new Event(playing ? 'play' : 'pause'));
+          if (playing) {
+            proxy.dispatchEvent(new Event('play'));
+          } else if (!buffering) {
+            proxy.dispatchEvent(new Event('pause'));
+          }
 
           this.callbacks.onBufferingChange(buffering);
           this.callbacks.onPlayStateChange(playing);
@@ -102,13 +131,26 @@ export class AudioEngine {
         },
         onEnded: () => {
           this.nativePlaying = false;
+          this.nativePlayIntent = false;
           this.callbacks.onEnded();
         },
         onError: (message) => {
           this.nativePlaying = false;
           this.callbacks.onBufferingChange(false);
           const data = this.currentData;
-          if (data?.streamExpiresAt && data.streamExpiresAt <= Date.now()) {
+          if (
+            !this.recoveryDispatchedForTrack &&
+            data?.streamExpiresAt &&
+            data.streamExpiresAt <= Date.now()
+          ) {
+            this.recoveryDispatchedForTrack = true;
+            // Preserve play intent when ExoPlayer emits onIsPlayingChanged(false) before onPlayerError
+            const shouldResume =
+              !this.nativeExplicitlyPaused &&
+              (this.nativePlayIntent || Date.now() - this.nativeLastPlayingAt < 2000);
+            if (shouldResume) {
+              proxy.dispatchEvent(new Event('play'));
+            }
             proxy.error = { code: 2, message } as MediaError;
             proxy.dispatchEvent(new Event('error'));
             return;
@@ -124,7 +166,14 @@ export class AudioEngine {
         },
         onSleepTimerFired: (mode) => {
           this.nativePlaying = false;
+          this.nativePlayIntent = false;
           this.callbacks.onNativeSleepTimerFired?.(mode);
+        },
+        onAudioInfo: (infoJson) => {
+          const parsed = parseNativeAudioInfo(infoJson);
+          if (parsed) {
+            this.callbacks.onAudioInfo?.(parsed);
+          }
         },
       });
       return;
@@ -190,7 +239,12 @@ export class AudioEngine {
     audio.addEventListener('error', () => {
       this.callbacks.onBufferingChange(false);
       const data = this.currentData;
-      if (data?.streamExpiresAt && data.streamExpiresAt <= Date.now()) {
+      if (
+        !this.recoveryDispatchedForTrack &&
+        data?.streamExpiresAt &&
+        data.streamExpiresAt <= Date.now()
+      ) {
+        this.recoveryDispatchedForTrack = true;
         return;
       }
       if (audio.src) {
@@ -282,7 +336,9 @@ export class AudioEngine {
 
   public async loadAndPlay(data: SongPlaybackData, startTime = 0, cacheKey?: string): Promise<void> {
     this.recovery.reset();
+    this.recoveryDispatchedForTrack = false;
     this.currentData = data;
+    this.callbacks.onAudioInfo?.(null);
     this.callbacks.onBufferingChange(true);
     this.updateMetadata(data);
 
@@ -291,6 +347,10 @@ export class AudioEngine {
       this.nativeBasePosSec = Math.max(0, startTime);
       this.nativeSyncedAtPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.nativePlaying = false;
+      this.nativeExplicitlyPaused = false;
+      this.nativePlayIntent = true;
+      this.nativeLastPlayingAt = Date.now();
+      this.nativeProxy?.dispatchEvent(new Event('play'));
       this.nativeApi.loadAndPlay(
         String(data.id),
         data.url,
@@ -327,10 +387,15 @@ export class AudioEngine {
    */
   public syncTransitionedTrack(data: SongPlaybackData): void {
     this.recovery.reset();
+    this.recoveryDispatchedForTrack = false;
     this.currentData = data;
+    this.callbacks.onAudioInfo?.(null);
     this.nativeBasePosSec = 0;
     this.nativeSyncedAtPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.nativeDurationSec = 0;
+    this.nativeExplicitlyPaused = false;
+    this.nativePlayIntent = true;
+    this.nativeLastPlayingAt = Date.now();
     this.updateMetadata(data);
   }
 
@@ -444,6 +509,10 @@ export class AudioEngine {
 
   public async play(): Promise<void> {
     if (this.nativeApi) {
+      this.nativeExplicitlyPaused = false;
+      this.nativePlayIntent = true;
+      this.nativeLastPlayingAt = Date.now();
+      this.nativeProxy?.dispatchEvent(new Event('play'));
       this.nativeApi.play();
       return;
     }
@@ -455,6 +524,9 @@ export class AudioEngine {
   public pause(): void {
     if (this.nativeApi) {
       this.nativePlaying = false;
+      this.nativeExplicitlyPaused = true;
+      this.nativePlayIntent = false;
+      this.nativeProxy?.dispatchEvent(new Event('pause'));
       this.nativeApi.pause();
       return;
     }
@@ -502,9 +574,13 @@ export class AudioEngine {
 
   public stop(): void {
     this.recovery.reset();
+    this.recoveryDispatchedForTrack = false;
     this.currentData = null;
+    this.callbacks.onAudioInfo?.(null);
     if (this.nativeApi) {
       this.nativePlaying = false;
+      this.nativeExplicitlyPaused = false;
+      this.nativePlayIntent = false;
       this.nativeBasePosSec = 0;
       this.nativeDurationSec = 0;
       this.nativeApi.stop();

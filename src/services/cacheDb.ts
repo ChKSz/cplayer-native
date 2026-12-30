@@ -1,7 +1,7 @@
 import type { LyricPayload, Track } from '../types/music';
 
 const DB_NAME = 'CPlayer5DB';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -9,10 +9,23 @@ function openDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   if (!dbPromise) {
     dbPromise = new Promise((resolve) => {
+      const fail = () => {
+        dbPromise = null;
+        resolve(null);
+      };
       try {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
-        req.onerror = () => resolve(null);
-        req.onsuccess = () => resolve(req.result);
+        req.onerror = fail;
+        req.onblocked = fail;
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onclose = () => { dbPromise = null; };
+          db.onversionchange = () => {
+            db.close();
+            dbPromise = null;
+          };
+          resolve(db);
+        };
         req.onupgradeneeded = (e) => {
           const db = (e.target as IDBOpenDBRequest).result;
           if (!db.objectStoreNames.contains('playlists')) {
@@ -22,9 +35,12 @@ function openDb(): Promise<IDBDatabase | null> {
           if (!db.objectStoreNames.contains('lyrics')) {
             db.createObjectStore('lyrics', { keyPath: 'songId' });
           }
+          if (!db.objectStoreNames.contains('mediaAssets')) {
+            db.createObjectStore('mediaAssets', { keyPath: 'key' });
+          }
         };
       } catch {
-        resolve(null);
+        fail();
       }
     });
   }
@@ -154,6 +170,86 @@ export async function clearDbCaches(): Promise<void> {
       tx.onerror = () => resolve();
     } catch {
       resolve();
+    }
+  });
+}
+
+export async function getMediaAsset(key: string): Promise<string | null> {
+  const db = await openDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction('mediaAssets', 'readonly');
+      const req = tx.objectStore('mediaAssets').get(key);
+      req.onsuccess = () => {
+        const value = req.result as { dataUrl?: unknown } | undefined;
+        resolve(typeof value?.dataUrl === 'string' ? value.dataUrl : null);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function setMediaAsset(key: string, dataUrl: string): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction('mediaAssets', 'readwrite');
+      tx.objectStore('mediaAssets').put({ key, dataUrl, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function deleteMediaAsset(key: string): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction('mediaAssets', 'readwrite');
+      tx.objectStore('mediaAssets').delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function listMediaAssetsByPrefix(prefix: string): Promise<Record<string, string>> {
+  const db = await openDb();
+  if (!db) return {};
+  return new Promise((resolve) => {
+    try {
+      const result: Record<string, string> = {};
+      const tx = db.transaction('mediaAssets', 'readonly');
+      const store = tx.objectStore('mediaAssets');
+      const range =
+        typeof IDBKeyRange !== 'undefined' && prefix
+          ? IDBKeyRange.bound(prefix, `${prefix}\uffff`, false, false)
+          : undefined;
+      const req = store.openCursor(range);
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) {
+          resolve(result);
+          return;
+        }
+        const value = cursor.value as { key?: unknown; dataUrl?: unknown } | undefined;
+        if (typeof value?.key === 'string' && value.key.startsWith(prefix) && typeof value.dataUrl === 'string') {
+          result[value.key] = value.dataUrl;
+        }
+        cursor.continue();
+      };
+      req.onerror = () => resolve(result);
+    } catch {
+      resolve({});
     }
   });
 }

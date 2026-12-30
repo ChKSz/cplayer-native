@@ -254,9 +254,11 @@ import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
@@ -269,6 +271,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -333,6 +336,9 @@ class CPlayerPlaybackService : MediaSessionService() {
 
     @Volatile
     var onSleepTimerFired: ((String) -> Unit)? = null
+
+    @Volatile
+    var onAudioInfoChanged: ((String) -> Unit)? = null
   }
 
   private val serviceHandler = Handler(Looper.getMainLooper())
@@ -535,6 +541,76 @@ class CPlayerPlaybackService : MediaSessionService() {
     return (end - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
   }
 
+  private fun extractAudioInfoJson(player: ExoPlayer): String? {
+    var trackFmt: Format? = null
+    try {
+      for (group in player.currentTracks.groups) {
+        if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
+          for (i in 0 until group.length) {
+            if (group.isTrackSelected(i)) {
+              trackFmt = group.getTrackFormat(i)
+              break
+            }
+          }
+          if (trackFmt != null) break
+        }
+      }
+    } catch (_: Exception) {
+    }
+
+    val fmt = player.audioFormat ?: trackFmt ?: return null
+    val mimeType = fmt.sampleMimeType
+      ?: trackFmt?.sampleMimeType
+      ?: fmt.containerMimeType
+      ?: trackFmt?.containerMimeType
+    val sampleRate = when {
+      fmt.sampleRate > 0 -> fmt.sampleRate
+      (trackFmt?.sampleRate ?: -1) > 0 -> trackFmt!!.sampleRate
+      else -> null
+    }
+    val pcmEnc = if (fmt.pcmEncoding != Format.NO_VALUE) {
+      fmt.pcmEncoding
+    } else {
+      trackFmt?.pcmEncoding ?: Format.NO_VALUE
+    }
+    val bitDepth = when (pcmEnc) {
+      C.ENCODING_PCM_8BIT -> 8
+      C.ENCODING_PCM_16BIT -> 16
+      C.ENCODING_PCM_24BIT -> 24
+      C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
+      else -> null
+    }
+    val channelCount = when {
+      fmt.channelCount > 0 -> fmt.channelCount
+      (trackFmt?.channelCount ?: -1) > 0 -> trackFmt!!.channelCount
+      else -> null
+    }
+    val bitrate = when {
+      fmt.bitrate > 0 -> fmt.bitrate
+      fmt.averageBitrate > 0 -> fmt.averageBitrate
+      (trackFmt?.bitrate ?: -1) > 0 -> trackFmt!!.bitrate
+      (trackFmt?.averageBitrate ?: -1) > 0 -> trackFmt!!.averageBitrate
+      else -> null
+    }
+
+    if (mimeType == null && sampleRate == null && bitDepth == null && channelCount == null && bitrate == null) {
+      return null
+    }
+
+    val obj = JSONObject()
+    if (!mimeType.isNullOrBlank()) obj.put("mimeType", mimeType)
+    if (sampleRate != null) obj.put("sampleRate", sampleRate)
+    if (bitDepth != null) obj.put("bitDepth", bitDepth)
+    if (channelCount != null) obj.put("channelCount", channelCount)
+    if (bitrate != null) obj.put("bitrate", bitrate)
+    return obj.toString()
+  }
+
+  private fun emitAudioInfo(player: ExoPlayer) {
+    val json = extractAudioInfoJson(player) ?: return
+    onAudioInfoChanged?.invoke(json)
+  }
+
   override fun onCreate() {
     super.onCreate()
     instance = this
@@ -565,6 +641,10 @@ class CPlayerPlaybackService : MediaSessionService() {
     exoPlayer = player
 
     player.addListener(object : Player.Listener {
+      override fun onTracksChanged(tracks: Tracks) {
+        emitAudioInfo(player)
+      }
+
       override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem != null) {
           val curIdx = player.currentMediaItemIndex
@@ -576,7 +656,9 @@ class CPlayerPlaybackService : MediaSessionService() {
       }
 
       override fun onPlaybackStateChanged(playbackState: Int) {
-        if (playbackState == Player.STATE_ENDED) {
+        if (playbackState == Player.STATE_READY) {
+          emitAudioInfo(player)
+        } else if (playbackState == Player.STATE_ENDED) {
           if (stopAfterCurrentTrack) {
             stopAfterCurrentTrack = false
             player.playWhenReady = false
@@ -729,7 +811,7 @@ class MainActivity : TauriActivity() {
   private val mainHandler = Handler(Looper.getMainLooper())
   private var controllerFuture: ListenableFuture<MediaController>? = null
   private var mediaController: MediaController? = null
-  private var pendingAction: ((MediaController) -> Unit)? = null
+  private val pendingActions = mutableListOf<(MediaController) -> Unit>()
   private val httpExecutor: ExecutorService = Executors.newCachedThreadPool()
   private val activeHttpCalls = ConcurrentHashMap<String, ActiveHttpCall>()
   private val updateExecutor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -1003,6 +1085,106 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun executeResolveRedirect(
+    reqId: String,
+    call: ActiveHttpCall,
+    rawUrl: String,
+  ) {
+    val allowedInitialHosts = setOf("c6.y.qq.com", "y.qq.com", "i.y.qq.com", "163cn.tv")
+    val upgradeHosts = setOf("c6.y.qq.com", "y.qq.com", "i.y.qq.com", "music.163.com", "163cn.tv")
+    try {
+      if (call.cancelled || Thread.currentThread().isInterrupted) return
+
+      var currentUrl = try {
+        URL(rawUrl.trim())
+      } catch (e: Exception) {
+        throw IllegalArgumentException("无效短链接地址")
+      }
+      val initScheme = currentUrl.protocol.lowercase(Locale.ROOT)
+      val initHost = currentUrl.host?.lowercase(Locale.ROOT) ?: ""
+      if ((initScheme != "https" && initScheme != "http") ||
+        initHost !in allowedInitialHosts ||
+        !currentUrl.userInfo.isNullOrEmpty() ||
+        currentUrl.port != -1
+      ) {
+        throw IllegalArgumentException("不支持的短链接域名")
+      }
+      if (initScheme == "http") {
+        currentUrl = URL("https", currentUrl.host, -1, currentUrl.file)
+      }
+
+      for (hop in 0..5) {
+        if (call.cancelled || Thread.currentThread().isInterrupted) return
+
+        val conn = currentUrl.openConnection() as HttpURLConnection
+        call.connection = conn
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 15_000
+        conn.useCaches = false
+        conn.doInput = true
+        conn.requestMethod = "GET"
+        conn.setRequestProperty(
+          "User-Agent",
+          "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        )
+
+        val status = conn.responseCode
+        if (status in listOf(301, 302, 303, 307, 308)) {
+          val location = conn.getHeaderField("Location")?.trim()
+          conn.disconnect()
+          if (location.isNullOrEmpty()) break
+          if (hop == 5) {
+            throw IllegalStateException("短链接重定向次数过多")
+          }
+          var nextUrl = URL(currentUrl, location)
+          if (!nextUrl.userInfo.isNullOrEmpty()) {
+            throw IllegalStateException("已拦截含认证信息的重定向")
+          }
+          val nextHost = nextUrl.host?.lowercase(Locale.ROOT) ?: ""
+          if (nextUrl.protocol.equals("http", ignoreCase = true) &&
+            (nextHost in upgradeHosts || nextHost.endsWith(".y.qq.com") || nextHost.endsWith(".music.163.com"))
+          ) {
+            nextUrl = URL("https", nextUrl.host, nextUrl.port, nextUrl.file)
+          }
+          if (!nextUrl.protocol.equals("https", ignoreCase = true)) {
+            throw IllegalStateException("已拦截非 HTTPS 重定向")
+          }
+          currentUrl = nextUrl
+          continue
+        }
+
+        conn.disconnect()
+        break
+      }
+
+      val payloadJson = JSONObject().apply {
+        put("status", 200)
+        put("headers", JSONObject())
+        put("body", currentUrl.toString())
+      }.toString()
+
+      if (!call.cancelled) {
+        val idLit = jsStringLiteral(reqId)
+        val payloadLit = jsStringLiteral(payloadJson)
+        emitJs("window.__cplayerNativeHttp?.onResolve?.($idLit, $payloadLit)")
+      }
+    } catch (e: Exception) {
+      if (!call.cancelled && !Thread.currentThread().isInterrupted) {
+        val errMsg = e.message ?: "短链接解析失败"
+        val idLit = jsStringLiteral(reqId)
+        val msgLit = jsStringLiteral(errMsg)
+        emitJs("window.__cplayerNativeHttp?.onReject?.($idLit, $msgLit)")
+      }
+    } finally {
+      try {
+        call.connection?.disconnect()
+      } catch (_: Exception) {
+      }
+      activeHttpCalls.remove(reqId, call)
+    }
+  }
+
   private fun emitPlaybackState() {
     val ctrl = mediaController ?: return
     val playing = ctrl.isPlaying
@@ -1018,7 +1200,7 @@ class MainActivity : TauriActivity() {
       if (ctrl != null) {
         block(ctrl)
       } else {
-        pendingAction = block
+        pendingActions.add(block)
       }
     }
   }
@@ -1041,6 +1223,15 @@ class MainActivity : TauriActivity() {
       activeHttpCalls[reqId] = call
       call.future = httpExecutor.submit {
         executeNativeHttp(reqId, call, url, method, headersJson, hasBody, body, rejectRedirects)
+      }
+    }
+
+    @JavascriptInterface
+    fun resolveRedirect(reqId: String, rawUrl: String) {
+      val call = ActiveHttpCall()
+      activeHttpCalls[reqId] = call
+      call.future = httpExecutor.submit {
+        executeResolveRedirect(reqId, call, rawUrl)
       }
     }
 
@@ -1168,14 +1359,26 @@ class MainActivity : TauriActivity() {
         svc.setRepeatOne(enabled)
       } else {
         withController { ctrl ->
-          ctrl.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+          val activeSvc = CPlayerPlaybackService.instance
+          if (activeSvc != null) {
+            activeSvc.setRepeatOne(enabled)
+          } else {
+            ctrl.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+          }
         }
       }
     }
 
     @JavascriptInterface
     fun setSleepTimer(mode: String, durationMs: Long) {
-      CPlayerPlaybackService.instance?.configureSleepTimer(mode, durationMs)
+      val svc = CPlayerPlaybackService.instance
+      if (svc != null) {
+        svc.configureSleepTimer(mode, durationMs)
+      } else {
+        withController {
+          CPlayerPlaybackService.instance?.configureSleepTimer(mode, durationMs)
+        }
+      }
     }
 
     @JavascriptInterface
@@ -1507,6 +1710,10 @@ class MainActivity : TauriActivity() {
           mediaController = ctrl
           ctrl.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+              if (!isPlaying && ctrl.playerError != null) {
+                mainHandler.removeCallbacks(progressTicker)
+                return
+              }
               emitPlaybackState()
               mainHandler.removeCallbacks(progressTicker)
               if (isPlaying) {
@@ -1523,8 +1730,9 @@ class MainActivity : TauriActivity() {
               wakeAndEmitJs("window.__cplayerNativeBridge?.onError?.($msg)")
             }
           })
-          pendingAction?.let { action ->
-            pendingAction = null
+          val queued = pendingActions.toList()
+          pendingActions.clear()
+          for (action in queued) {
             action(ctrl)
           }
         } catch (_: Exception) {
@@ -1551,6 +1759,11 @@ class MainActivity : TauriActivity() {
     CPlayerPlaybackService.onSleepTimerFired = { mode ->
       val quoted = jsStringLiteral(mode)
       wakeAndEmitJs("window.__cplayerNativeBridge?.onSleepTimerFired?.($quoted)")
+    }
+
+    CPlayerPlaybackService.onAudioInfoChanged = { infoJson ->
+      val quoted = jsStringLiteral(infoJson)
+      emitJs("window.__cplayerNativeBridge?.onAudioInfo?.($quoted)")
     }
 
     // Intercept system back gesture: let web UI close sheets/tabs/flip first,
@@ -1588,6 +1801,7 @@ class MainActivity : TauriActivity() {
     CPlayerPlaybackService.onAutoTrackTransition = null
     CPlayerPlaybackService.onNativeEnded = null
     CPlayerPlaybackService.onSleepTimerFired = null
+    CPlayerPlaybackService.onAudioInfoChanged = null
     controllerFuture?.let { MediaController.releaseFuture(it) }
     controllerFuture = null
     mediaController = null

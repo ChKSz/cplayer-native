@@ -183,4 +183,52 @@ describe('PlayerAuth security & member token contract', () => {
     await expect(h.auth.fetch(`${API}auth/me`)).rejects.toThrow(/不支持播放凭证/);
     expect(h.requests.length).toBe(0);
   });
+
+  it('guest permissions preserve kugou_music size=128k and clamp higher sizes to 320k', async () => {
+    const h = harness();
+    await h.auth.fetch(`${API}kugou_music?hash=abc&size=128k`);
+    expect(h.requests.at(-1)?.url.searchParams.get('size')).toBe('128k');
+    expect(h.requests.at(-1)?.url.searchParams.get('num')).toBe('30');
+
+    await h.auth.fetch(`${API}kugou_music?hash=abc&size=flac`);
+    expect(h.requests.at(-1)?.url.searchParams.get('size')).toBe('320k');
+    expect(h.requests.at(-1)?.url.searchParams.get('num')).toBe('30');
+  });
+
+  it('reuses unexpired playback credential when sync server fails with network or 5xx error during refresh window', async () => {
+    let failMode: 'none' | 'network' | '503' = 'none';
+    const h = harness(null, {
+      mint: (_options, count) => {
+        if (failMode === 'network') throw new TypeError('Failed to fetch');
+        if (failMode === '503') return Response.json({ error: 'unavailable' }, { status: 503 });
+        return Response.json({
+          data: {
+            token: `signed-${count}`,
+            role: 'member',
+            expiresAt: Date.now() + 300_000,
+          },
+        });
+      },
+    });
+    // Use clock-aligned expiresAt by computing relative to initial fetch
+    h.storage.setItem('cp_sync_token', 'member-session');
+    await h.auth.fetch(`${API}163_search`);
+    const snap = h.auth.getCredentialSnapshot();
+    expect(snap?.token).toBe('signed-1');
+
+    // Enter the 30s proactive refresh window (20s remaining before expiry)
+    h.advance(280_000);
+    failMode = 'network';
+    await h.auth.fetch(`${API}163_search`);
+    expect(new Headers(h.requests.at(-1)?.options.headers).get('Authorization')).toBe('Bearer signed-1');
+
+    failMode = '503';
+    await h.auth.fetch(`${API}163_search`);
+    expect(new Headers(h.requests.at(-1)?.options.headers).get('Authorization')).toBe('Bearer signed-1');
+
+    // Once actually expired, network failure must not reuse expired credential
+    h.advance(25_000);
+    failMode = 'network';
+    await expect(h.auth.fetch(`${API}163_search`)).rejects.toThrow(/Failed to fetch/);
+  });
 });

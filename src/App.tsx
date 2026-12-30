@@ -6,29 +6,18 @@ import { PlayerPage } from './components/PlayerPage';
 import { PlaylistPage } from './components/PlaylistPage';
 import { SearchPage } from './components/SearchPage';
 import { SheetContentRenderer, useSheetHeaderMeta } from './components/AppSheets';
-import { usePlayerStore } from './stores/usePlayerStore';
+import { musicService, usePlayerStore } from './stores/usePlayerStore';
+import { useAppearance } from './stores/appearance';
+import './styles/appearance.css';
 
-export function App() {
-  const init = usePlayerStore((s) => s.init);
+function DynamicBackground() {
   const activeTab = usePlayerStore((s) => s.activeTab);
-  const activeSheet = usePlayerStore((s) => s.activeSheet);
-  const openSheet = usePlayerStore((s) => s.openSheet);
-  const closeSheet = usePlayerStore((s) => s.closeSheet);
-  const toastMessage = usePlayerStore((s) => s.toastMessage);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
-  const fluidMotion = usePlayerStore((s) => s.fluidMotion);
   const fluidPowerSave = usePlayerStore((s) => s.fluidPowerSave);
   const fluidPalette = usePlayerStore((s) => s.fluidPalette);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fluidRef = useRef<FluidBackgroundEngine | null>(null);
-  const pagerTrackRef = useRef<HTMLDivElement | null>(null);
-  const listScrimRef = useRef<HTMLDivElement | null>(null);
-  const sheetRef = useRef<DraggableSheetHandle | null>(null);
-
-  useEffect(() => {
-    void init();
-  }, [init]);
 
   // Mount softened CPlayer Aura-Music WebGL Fluid Background
   useEffect(() => {
@@ -42,8 +31,8 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    fluidRef.current?.setPlaying(isPlaying && fluidMotion);
-  }, [isPlaying, fluidMotion]);
+    fluidRef.current?.setPlaying(isPlaying);
+  }, [isPlaying]);
 
   useEffect(() => {
     fluidRef.current?.setPowerSave(fluidPowerSave);
@@ -56,6 +45,69 @@ export function App() {
   useEffect(() => {
     fluidRef.current?.setPalette(fluidPalette);
   }, [fluidPalette]);
+
+  return <canvas ref={canvasRef} className="fluid-canvas" aria-hidden="true" />;
+}
+
+function StillBackground({ blur }: { blur: boolean }) {
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const cover =
+    currentTrack?.cover ||
+    (currentTrack ? musicService.cachedCover(currentTrack.id) : null) ||
+    '';
+  const [a, b, c, d] = usePlayerStore((s) => s.fluidPalette);
+  const background = `radial-gradient(ellipse at top left, rgb(${a}), transparent 78%),
+    radial-gradient(ellipse at bottom right, rgb(${d}), transparent 78%),
+    linear-gradient(145deg, rgb(${b}), rgb(${c}))`;
+  return (
+    <div className="fluid-canvas" style={{ background }} aria-hidden="true">
+      {blur && cover && (
+        <img
+          className="appearance-cover"
+          key={cover}
+          src={cover}
+          alt=""
+          onError={(e) => {
+            e.currentTarget.hidden = true;
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function CustomWallpaperBackground() {
+  const customWallpaper = useAppearance((s) => s.customWallpaper);
+  const loadWallpaper = useAppearance((s) => s.loadWallpaper);
+
+  useEffect(() => {
+    void loadWallpaper();
+  }, [loadWallpaper]);
+
+  if (!customWallpaper) return <StillBackground blur={false} />;
+  return (
+    <div className="fluid-canvas" aria-hidden="true">
+      <img className="appearance-wallpaper" src={customWallpaper} alt="" />
+    </div>
+  );
+}
+
+export function App() {
+  const init = usePlayerStore((s) => s.init);
+  const activeSheet = usePlayerStore((s) => s.activeSheet);
+  const openSheet = usePlayerStore((s) => s.openSheet);
+  const closeSheet = usePlayerStore((s) => s.closeSheet);
+  const toastMessage = usePlayerStore((s) => s.toastMessage);
+  const toastAction = usePlayerStore((s) => s.toastAction);
+  const triggerToastAction = usePlayerStore((s) => s.triggerToastAction);
+  const mode = useAppearance((s) => s.mode);
+  const pagerTrackRef = useRef<HTMLDivElement | null>(null);
+  const listScrimRef = useRef<HTMLDivElement | null>(null);
+  const sheetRef = useRef<DraggableSheetHandle | null>(null);
+
+  useEffect(() => {
+    void init();
+  }, [init]);
 
   // Android system Back gesture bridge (dispatched by MainActivity.kt)
   useEffect(() => {
@@ -109,13 +161,31 @@ export function App() {
   const sheetMeta = useSheetHeaderMeta();
 
   return (
-    <main className="app-shell">
-      <canvas ref={canvasRef} className="fluid-canvas" />
+    <main className="app-shell" data-background={mode}>
+      {mode === 'dynamic' ? (
+        <DynamicBackground />
+      ) : mode === 'custom' ? (
+        <CustomWallpaperBackground />
+      ) : mode !== 'oled' ? (
+        <StillBackground blur={mode === 'blur'} />
+      ) : null}
       <div className="bg-scrim" />
       <div ref={listScrimRef} className="bg-scrim-list" />
 
-      <div className={`toast ${toastMessage ? 'show' : ''}`} role="status">
-        {toastMessage || ''}
+      <div
+        className={`toast ${toastMessage ? 'show' : ''} ${toastAction ? 'has-action' : ''}`}
+        role="status"
+      >
+        <span className="toast-text">{toastMessage || ''}</span>
+        {toastAction && (
+          <button
+            type="button"
+            className="toast-action-btn tap"
+            onClick={() => triggerToastAction()}
+          >
+            {toastAction.label}
+          </button>
+        )}
       </div>
 
       <div className="app-content">
