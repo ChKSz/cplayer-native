@@ -64,7 +64,7 @@ export type ActiveSheetType =
   | 'quality'
   | 'account'
   | 'settings'
-  | 'importNetease'
+  | 'importPlaylist'
   | 'createPlaylist'
   | 'playlistManage'
   | 'trackAction'
@@ -216,7 +216,7 @@ export interface PlayerStoreState {
   user: AuthUser | null;
   syncStatus: SyncStatusType;
   cloudPlaylists: PlaylistSummary[];
-  activePlaylistKey: string; // 'cloud:<id>' | 'netease:<id>' | 'queue'
+  activePlaylistKey: string; // cloud:<id> | netease:<id> | qq:<id> | queue
   activePlaylistName: string;
   activePlaylistTracks: Track[];
   activeCloudPlaylistId: string | null;
@@ -312,11 +312,12 @@ export interface PlayerStoreState {
   // Playlists & Favorites
   selectCloudPlaylist: (id: string, force?: boolean) => Promise<void>;
   importNeteasePlaylist: (input: string) => Promise<void>;
+  importQQPlaylist: (input: string, signal: AbortSignal, progress: (count: number) => void) => Promise<void>;
   createCloudPlaylist: (name: string) => Promise<void>;
   createCloudPlaylistWithTrack: (name: string, track: Track) => Promise<void>;
   renameCloudPlaylist: (id: string, name: string) => Promise<void>;
   deleteCloudPlaylist: (id: string) => Promise<void>;
-  saveNeteasePlaylistToCloud: () => Promise<void>;
+  saveImportedPlaylistToCloud: () => Promise<void>;
   addTrackToCloudPlaylist: (playlistId: string, track: Track) => Promise<void>;
   removeTrackFromCloudPlaylist: (playlistId: string, trackId: string | number) => Promise<void>;
   removeTrackFromActivePlaylist: (trackId: string | number) => Promise<void>;
@@ -1281,6 +1282,28 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     },
 
+    importQQPlaylist: async (input, signal, progress) => {
+      try {
+        const list = await musicService.fetchQQPlaylist(input, signal, progress);
+        if (signal.aborted || get().activeSheet !== 'importPlaylist') return;
+        set({
+          activePlaylistKey: `qq:${list.id}`,
+          activePlaylistName: list.name,
+          activePlaylistTracks: list.tracks,
+          activeCloudPlaylistId: null,
+          activeNeteasePlaylistId: null,
+          loadingPlaylist: false,
+        });
+        get().closeSheet();
+        get().showToast(`已载入「${list.name}」· ${list.tracks.length} 首`);
+      } catch (error) {
+        if (signal.aborted) return;
+        const msg = error instanceof Error ? error.message : '导入 QQ 歌单失败';
+        get().showToast(msg);
+        if (msg.includes('登录')) get().openSheet('account');
+      }
+    },
+
     importNeteasePlaylist: async (input) => {
       let listId = extractNeteasePlaylistId(input);
       if (!listId && /^https?:\/\//i.test(input.trim())) {
@@ -1418,7 +1441,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     },
 
-    saveNeteasePlaylistToCloud: async () => {
+    saveImportedPlaylistToCloud: async () => {
       const st = get();
       if (!cpSync.isLoggedIn()) {
         st.showToast('请先登录 CPlayerSync 再保存到云歌单');
@@ -1430,10 +1453,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         return;
       }
       try {
+        const qq = st.activePlaylistKey.startsWith('qq:');
         const created = await cpSync.createPlaylist({
-          name: st.activePlaylistName || '导入的网易云歌单',
-          source: 'netease',
-          sourceId: st.activeNeteasePlaylistId,
+          name: st.activePlaylistName || '导入的歌单',
+          source: qq ? 'custom' : 'netease',
+          sourceId: qq ? st.activePlaylistKey : st.activeNeteasePlaylistId,
           tracks: st.activePlaylistTracks,
         });
         set({ cloudPlaylists: [...cpSync.mirror.playlists] });

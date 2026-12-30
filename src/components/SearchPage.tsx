@@ -1,8 +1,8 @@
 import { useRef } from 'react';
-import { usePlayerStore } from '../stores/usePlayerStore';
+import { musicService, usePlayerStore } from '../stores/usePlayerStore';
 import { TrackCover } from './TrackCover';
 import { SOURCE_META, songSourceOf, type MusicSource } from '../types/music';
-import { IconClose, IconMore, IconSearch, IconTrash } from './Icons';
+import { IconCheck, IconClose, IconMore, IconPlus, IconSearch, IconTrash } from './Icons';
 
 const SOURCES: MusicSource[] = ['wy', 'qq', 'kg'];
 
@@ -23,6 +23,8 @@ export function SearchPage() {
   const clearAllSearchHistory = usePlayerStore((s) => s.clearAllSearchHistory);
   const playTrackNow = usePlayerStore((s) => s.playTrackNow);
   const openSheet = usePlayerStore((s) => s.openSheet);
+  const user = usePlayerStore((s) => s.user);
+  const saved = usePlayerStore((s) => s.cloudTrackPlaylistMap);
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSourceIndex = Math.max(0, SOURCES.indexOf(searchSource));
@@ -121,6 +123,7 @@ export function SearchPage() {
           searchResults.map((track, i) => {
             const isCur = currentTrack && String(currentTrack.id) === String(track.id);
             const src = songSourceOf(track.id);
+            const added = Boolean(saved[String(track.id)]?.length);
             return (
               <div
                 key={`${track.id}-${i}`}
@@ -149,6 +152,18 @@ export function SearchPage() {
                     {track.album ? ` · ${track.album}` : ''}
                   </div>
                 </div>
+                <button
+                  type="button"
+                  className="icon-btn ghost tap"
+                  aria-label={`${added ? '管理已加入的歌单' : '添加到歌单'}：${track.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!user) return openSheet('account');
+                    openSheet('addToPlaylist', { ...track, cover: track.cover || musicService.cachedCover(track.id) || '' });
+                  }}
+                >
+                  {added ? <IconCheck size={17} /> : <IconPlus size={17} />}
+                </button>
                 <button
                   type="button"
                   className="icon-btn ghost tap"

@@ -46,6 +46,21 @@ const QQ_LABELS: Record<string, string> = {
   '128k': '标准 128K', '320k': 'HQ 320K', flac: '无损 FLAC', hires: 'Hi-Res FLAC', master: '超清母带 FLAC',
 };
 
+export function qqPlaylistId(input: string): string | null {
+  let id = input.trim();
+  if (!/^\d+$/.test(id)) {
+    const links = id.match(/https?:\/\/[^\s<>"'，。！？；、【】（）]+/gi);
+    if (links?.length !== 1) return null;
+    try {
+      const url = new URL(links[0].replace(/[),.;!\]]+$/, ''));
+      if (!/^(?:[a-z0-9-]+\.)*y\.qq\.com$/.test(url.hostname) || url.username || url.password || url.port) return null;
+      const path = url.pathname.match(/\/(?:playlist|taoge)\/(\d+)(?:\.html)?\/?$/i) ?? url.pathname.match(/\/(\d+)\.html\/?$/);
+      id = path?.[1] ?? url.searchParams.get('disstid') ?? url.searchParams.get('tid') ?? url.searchParams.get('id') ?? '';
+    } catch { return null; }
+  }
+  return /^\d+$/.test(id) && Number.isSafeInteger(Number(id)) && Number(id) > 0 ? String(Number(id)) : null;
+}
+
 export class MusicService {
   public auth: PlayerAuth;
   public baseUrl: string;
@@ -334,6 +349,39 @@ export class MusicService {
       // Ignore lyric fetch failure
     }
     return null;
+  }
+
+  public async fetchQQPlaylist(input: string, signal: AbortSignal, progress?: (count: number) => void) {
+    const id = qqPlaylistId(input);
+    if (!id) throw new Error('请输入 QQ 歌单数字 ID 或含 ID 的完整分享链接，不支持短链');
+    const tracks: Track[] = [];
+    const seen = new Set<string>();
+    let name = `QQ 音乐歌单 #${id}`;
+    for (let offset = 0; offset < 10000; offset += 100) {
+      signal.throwIfAborted();
+      const url = this.apiUrl('/qq_playlist', { id, limit: 100, offset });
+      const response = await this.auth.fetch(url, { signal });
+      const { data } = await response.json();
+      const page = data?.pagination;
+      if (String(data?.id) !== id || !Array.isArray(data?.tracks) || page?.offset !== offset ||
+          typeof page.hasMore !== 'boolean' || (page.hasMore && page.nextOffset !== offset + 100)) {
+        throw new Error('QQ 歌单分页数据异常，请重试');
+      }
+      if (!offset && data.name) name = data.name;
+      for (const item of data.tracks) {
+        if (typeof item?.mid !== 'string' || !item.mid || seen.has(item.mid)) continue;
+        seen.add(item.mid);
+        const meta = qqMetadata(item);
+        this.rememberCover(item.mid, meta.cover);
+        tracks.push({ ...meta, id: `qq:${item.mid}` });
+      }
+      progress?.(tracks.length);
+      if (!page.hasMore) {
+        if (!tracks.length) throw new Error('歌单为空或没有可访问的歌曲');
+        return { id, name, tracks };
+      }
+    }
+    throw new Error('歌单超过 10000 首，请分成较小的歌单导入');
   }
 
   public async fetchNeteasePlaylist(listId: string): Promise<{ name: string; tracks: Track[] }> {

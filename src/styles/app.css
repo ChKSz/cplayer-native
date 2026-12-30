@@ -950,6 +950,8 @@ input[type="search"]::-webkit-search-results-decoration {
   border-radius: 16px;
 }
 
+.track-row .icon-btn + .icon-btn { margin-left: -10px; }
+
 .track-row.playing {
   background: rgba(255, 255, 255, 0.09);
 }

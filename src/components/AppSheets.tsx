@@ -40,8 +40,8 @@ export function SheetContentRenderer({
       return <AccountSheetBody />;
     case 'settings':
       return <SettingsSheetBody onRequestExpand={onRequestExpand} />;
-    case 'importNetease':
-      return <ImportNeteaseSheetBody />;
+    case 'importPlaylist':
+      return <ImportPlaylistSheetBody />;
     case 'createPlaylist':
       return <CreatePlaylistSheetBody />;
     case 'playlistManage':
@@ -89,10 +89,10 @@ export function useSheetHeaderMeta(): { title: string; subtitle: string } {
         title: '应用设置',
         subtitle: '播放、音质、歌词、缓存与更新',
       };
-    case 'importNetease':
+    case 'importPlaylist':
       return {
-        title: '导入网易云歌单',
-        subtitle: '输入歌单 ID 或分享链接',
+        title: '导入歌单',
+        subtitle: '先预览，再选择是否存为云歌单',
       };
     case 'createPlaylist':
       return {
@@ -897,17 +897,27 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
   );
 }
 
-function ImportNeteaseSheetBody() {
+function ImportPlaylistSheetBody() {
   const importNeteasePlaylist = usePlayerStore((s) => s.importNeteasePlaylist);
+  const importQQPlaylist = usePlayerStore((s) => s.importQQPlaylist);
+  const initialQQ = usePlayerStore((s) => s.searchSource === 'qq' || s.activePlaylistKey.startsWith('qq:'));
+  const [qq, setQQ] = useState(initialQQ);
+  const [count, setCount] = useState(0);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim()) return;
+    if (busy || !input.trim()) return;
     setBusy(true);
     try {
-      await importNeteasePlaylist(input);
+      if (qq) {
+        setCount(0);
+        request.current = new AbortController();
+        await importQQPlaylist(input, request.current.signal, setCount);
+      } else await importNeteasePlaylist(input);
     } finally {
       setBusy(false);
     }
@@ -915,15 +925,29 @@ function ImportNeteaseSheetBody() {
 
   return (
     <form className="form-stack" onSubmit={onSubmit}>
+      <div role="group" aria-label="歌单来源" style={{ display: 'flex', gap: 8 }}>
+        {[true, false].map(isQQ => (
+          <button key={String(isQQ)} type="button" aria-pressed={qq === isQQ} disabled={busy}
+            className={`chip tap ${qq === isQQ ? 'active' : ''}`} style={{ flex: 1, justifyContent: 'center' }}
+            onClick={() => setQQ(isQQ)}>{isQQ ? 'QQ 音乐' : '网易云'}</button>
+        ))}
+      </div>
       <input
         className="field"
         type="text"
-        placeholder="粘贴网易云歌单 ID 或分享链接"
+        disabled={busy}
+        placeholder={qq ? '粘贴 QQ 歌单 ID 或完整链接' : '粘贴网易云歌单 ID 或分享链接'}
         value={input}
-        onChange={(e) => setInput(e.target.value)}
+        onChange={(e) => {
+          const text = e.target.value;
+          setInput(text);
+          if (/https?:\/\/(?:[\w-]+\.)*y\.qq\.com\//i.test(text)) setQQ(true);
+          else if (/https?:\/\/(?:[\w-]+\.)*(?:music\.163\.com|163cn\.tv)\//i.test(text)) setQQ(false);
+        }}
       />
-      <button type="submit" className="primary-btn tap" disabled={busy}>
-        {busy ? <span className="spinner dark" /> : '拉取歌单'}
+      {qq && <small style={{ color: 'var(--ink-2)' }}>仅支持有访问权限的歌单。短链接请先在浏览器打开，再复制含歌单 ID 的地址。</small>}
+      <button type="submit" className="primary-btn tap" disabled={busy || !input.trim()}>
+        {busy ? (qq && count ? `已读取 ${count} 首…` : '读取中…') : '预览歌单'}
       </button>
     </form>
   );
@@ -1312,6 +1336,9 @@ function AddToPlaylistSheetBody() {
 
 function TrackActionSheetBody() {
   const track = usePlayerStore((s) => s.sheetTrackTarget);
+  const openSheet = usePlayerStore(s => s.openSheet);
+  const user = usePlayerStore(s => s.user);
+  const inActiveList = usePlayerStore(s => s.activePlaylistTracks.some(t => t.id === track?.id));
   const activeCloudPlaylistId = usePlayerStore((s) => s.activeCloudPlaylistId);
   const playTrackNow = usePlayerStore((s) => s.playTrackNow);
   const playNextInQueue = usePlayerStore((s) => s.playNextInQueue);
@@ -1345,6 +1372,11 @@ function TrackActionSheetBody() {
       >
         <span>下一首播放</span>
       </button>
+      <button type="button" className="sheet-card tap-soft"
+        style={{ width: '100%', color: 'var(--ink)', fontSize: 14, fontWeight: 600 }}
+        onClick={() => user ? openSheet('addToPlaylist', track) : openSheet('account')}>
+        <span>添加到歌单</span><IconPlus size={16} />
+      </button>
       <button
         type="button"
         className="sheet-card tap-soft"
@@ -1355,7 +1387,7 @@ function TrackActionSheetBody() {
         <IconSwap size={16} />
       </button>
 
-      {activeCloudPlaylistId && (
+      {activeCloudPlaylistId && inActiveList && (
         <button
           type="button"
           className="sheet-card tap-soft"

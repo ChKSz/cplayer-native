@@ -30,7 +30,8 @@ export function PlaylistPage() {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
   const selectCloudPlaylist = usePlayerStore((s) => s.selectCloudPlaylist);
-  const saveNeteasePlaylistToCloud = usePlayerStore((s) => s.saveNeteasePlaylistToCloud);
+  const saveImportedPlaylistToCloud = usePlayerStore((s) => s.saveImportedPlaylistToCloud);
+  const isQQPlaylist = activePlaylistKey.startsWith('qq:');
   const playTrackList = usePlayerStore((s) => s.playTrackList);
   const openSheet = usePlayerStore((s) => s.openSheet);
 
@@ -238,10 +239,10 @@ export function PlaylistPage() {
     }, 900);
   };
 
-  const onSaveNetease = async () => {
+  const onSaveImported = async () => {
     setSavingToCloud(true);
     try {
-      await saveNeteasePlaylistToCloud();
+      await saveImportedPlaylistToCloud();
     } finally {
       setSavingToCloud(false);
     }
@@ -292,8 +293,13 @@ export function PlaylistPage() {
         </div>
       </div>
 
-      {/* Horizontal Cloud Playlist & NetEase ID Import Chips */}
+      {/* Keep import reachable even with many cloud playlists. */}
       <div className="chip-row">
+        <button type="button" className={`chip tap ${isQQPlaylist || activeNeteasePlaylistId ? 'active' : ''}`}
+          onClick={() => openSheet('importPlaylist')}>
+          <IconPlus size={14} />
+          <span>导入歌单</span>
+        </button>
         {cloudPlaylists.map((pl) => {
           const isAct = activePlaylistKey === `cloud:${pl.id}`;
           return (
@@ -308,15 +314,6 @@ export function PlaylistPage() {
             </button>
           );
         })}
-
-        <button
-          type="button"
-          className="chip tap"
-          onClick={() => openSheet('importNetease')}
-        >
-          <IconPlus size={14} />
-          <span>网易云 ID</span>
-        </button>
 
         <button
           type="button"
@@ -368,13 +365,13 @@ export function PlaylistPage() {
             </button>
           )}
 
-          {activeNeteasePlaylistId && (
+          {(activeNeteasePlaylistId || isQQPlaylist) && (
             <button
               type="button"
               className="pill-btn tap"
               style={{ height: 32, flexShrink: 0 }}
               disabled={savingToCloud}
-              onClick={() => void onSaveNetease()}
+              onClick={() => void onSaveImported()}
             >
               <IconCloud size={14} />
               <span>{savingToCloud ? '保存中...' : '存为云歌单'}</span>
@@ -408,7 +405,7 @@ export function PlaylistPage() {
                   className={`track-row tap-soft ${isCur ? 'playing' : ''}`}
                   onClick={() =>
                     void playTrackList(activePlaylistTracks, originalIndex, {
-                      kind: activeCloudPlaylistId ? 'cloud' : 'netease',
+                      kind: activeCloudPlaylistId ? 'cloud' : isQQPlaylist ? undefined : 'netease',
                       playlistId: activeCloudPlaylistId,
                     })
                   }
@@ -480,7 +477,7 @@ export function PlaylistPage() {
             <span>{activePlaylistName || '暂无歌单'}</span>
             <span style={{ fontSize: 12, opacity: 0.72 }}>
               {user
-                ? '输入网易云歌单 ID 或新建云歌单开始听歌'
+                ? '导入 QQ 音乐、网易云歌单，或新建云歌单'
                 : '登录 CPlayerSync 账号以同步云歌单并解锁无损播放'}
             </span>
             <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
@@ -496,9 +493,9 @@ export function PlaylistPage() {
                 <button
                   type="button"
                   className="primary-btn tap"
-                  onClick={() => openSheet('importNetease')}
+                  onClick={() => openSheet('importPlaylist')}
                 >
-                  导入网易云歌单
+                  导入歌单
                 </button>
               )}
             </div>

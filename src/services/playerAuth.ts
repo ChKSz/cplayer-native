@@ -22,6 +22,7 @@ export const MUSIC_PATHS = new Set([
   '163_playlist',
   'qq_music',
   'qq_detail',
+  'qq_playlist',
   'kugou_music',
 ]);
 
@@ -270,8 +271,8 @@ export class PlayerAuth {
     for (let attempt = 0; attempt < 2; attempt++) {
       const credential = await this.credentialFor(options.signal);
       if (credential.role === 'guest') {
-        if (path === '163_playlist') {
-          const error: AuthError = new Error('请登录后导入网易云歌单');
+        if (path === '163_playlist' || path === 'qq_playlist') {
+          const error: AuthError = new Error('请登录后导入歌单');
           error.status = 403;
           throw error;
         }

@@ -118,6 +118,38 @@ afterEach(() => {
 });
 
 describe('Player store v1.1 native preloading, sleep timer, queue, auto-skip & settings separation', () => {
+  it('previews QQ pages in order using mid, without playing or saving', async () => {
+    const h = await setupHarness();
+    const { qqPlaylistId } = await import('../services/musicApi');
+    expect(qqPlaylistId('https://y.qq.com/n/ryqq/playlist/321')).toBe('321');
+    expect(qqPlaylistId('https://y.qq.com.evil.invalid/?id=321')).toBeNull();
+    expect(qqPlaylistId('https://c6.y.qq.com/base/fcgi-bin/u?__=abc')).toBeNull();
+    const store = h.usePlayerStore;
+    const save = vi.spyOn(h.cpSync, 'createPlaylist');
+    const fetch = vi.spyOn(h.musicService.auth, 'fetch').mockImplementation(async url => {
+      const params = new URL(url);
+      expect(params.pathname).toBe('/api/qq_playlist');
+      expect(params.searchParams.get('id')).toBe('321');
+      const offset = Number(params.searchParams.get('offset'));
+      const tracks = (offset ? ['A','B'] : ['A']).map(mid => ({ mid, id: 10, name: mid, singer: 'Artist', cover: 'https://example.invalid/a' }));
+      return Response.json({ data: { id: 321, name: 'List', tracks,
+        pagination: { offset, hasMore: !offset, nextOffset: offset ? null : 100 } } });
+    });
+    store.getState().openSheet('importPlaylist');
+    await store.getState().importQQPlaylist('分享 https://i.y.qq.com/list?disstid=321', new AbortController().signal, vi.fn());
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(store.getState().activePlaylistTracks.map(t => t.id)).toEqual(['qq:A','qq:B']);
+    expect(store.getState().activePlaylistKey).toBe('qq:321');
+    expect(store.getState().activeNeteasePlaylistId).toBeNull();
+    expect(save).not.toHaveBeenCalled();
+    expect(h.loadCalls).toHaveLength(0);
+    store.getState().openSheet('importPlaylist');
+    fetch.mockResolvedValueOnce(Response.json({ data: { id: 123, tracks: [], pagination: { offset: 0, hasMore: true, nextOffset: 0 } } }));
+    await store.getState().importQQPlaylist('123', new AbortController().signal, vi.fn());
+    expect(store.getState().activePlaylistKey).toBe('qq:321');
+    expect(store.getState().toastMessage).toContain('分页');
+  });
+
   it('uses QQ mid, reloads at the current position and caches the returned quality', async () => {
     vi.useFakeTimers();
     const h = await setupHarness();
