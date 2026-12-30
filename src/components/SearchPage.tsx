@@ -41,7 +41,11 @@ export function SearchPage() {
       timerId = setTimeout(() => {
         const el = inputRef.current;
         if (!el) return;
-        el.focus();
+        try {
+          el.focus({ preventScroll: true });
+        } catch {
+          el.focus();
+        }
         const len = el.value.length;
         try {
           el.setSelectionRange(len, len);

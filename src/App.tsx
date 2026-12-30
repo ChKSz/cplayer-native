@@ -103,6 +103,7 @@ export function App() {
   const toastAction = usePlayerStore((s) => s.toastAction);
   const triggerToastAction = usePlayerStore((s) => s.triggerToastAction);
   const mode = useAppearance((s) => s.mode);
+  const pagerViewportRef = useRef<HTMLDivElement | null>(null);
   const pagerTrackRef = useRef<HTMLDivElement | null>(null);
   const listScrimRef = useRef<HTMLDivElement | null>(null);
   const sheetRef = useRef<DraggableSheetHandle | null>(null);
@@ -139,8 +140,32 @@ export function App() {
     return () => window.removeEventListener('cplayer:android-back', onAndroidBack);
   }, []);
 
+  // Guard against Chromium/WebView focus-induced horizontal scrollLeft drift on clipped containers
+  useEffect(() => {
+    const resetHorizontalScroll = () => {
+      if (pagerViewportRef.current && pagerViewportRef.current.scrollLeft !== 0) {
+        pagerViewportRef.current.scrollLeft = 0;
+      }
+      if (document.documentElement.scrollLeft !== 0) {
+        document.documentElement.scrollLeft = 0;
+      }
+      if (document.body.scrollLeft !== 0) {
+        document.body.scrollLeft = 0;
+      }
+    };
+    window.addEventListener('focusin', resetHorizontalScroll, true);
+    window.addEventListener('resize', resetHorizontalScroll);
+    return () => {
+      window.removeEventListener('focusin', resetHorizontalScroll, true);
+      window.removeEventListener('resize', resetHorizontalScroll);
+    };
+  }, []);
+
   // 120fps direct DOM coupling between draggable bottom capsule & 3-page track
   const onVisualProgress = useCallback((continuousTabPos: number) => {
+    if (pagerViewportRef.current && pagerViewportRef.current.scrollLeft !== 0) {
+      pagerViewportRef.current.scrollLeft = 0;
+    }
     if (pagerTrackRef.current) {
       pagerTrackRef.current.style.transform = `translate3d(${(-continuousTabPos * (100 / 3)).toFixed(4)}%, 0, 0)`;
     }
@@ -196,7 +221,7 @@ export function App() {
       </div>
 
       <div className="app-content">
-        <div className="pager-viewport">
+        <div ref={pagerViewportRef} className="pager-viewport">
           <div ref={pagerTrackRef} className="pager-track">
             <PlayerPage />
             <PlaylistPage />
