@@ -21,6 +21,7 @@ export const MUSIC_PATHS = new Set([
   '163_lyric',
   '163_playlist',
   'qq_music',
+  'qq_detail',
   'kugou_music',
 ]);
 

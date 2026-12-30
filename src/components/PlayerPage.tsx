@@ -194,6 +194,7 @@ export function PlayerPage() {
   const playMode = usePlayerStore((s) => s.playMode);
   const quality = usePlayerStore((s) => s.quality);
   const actualQualityText = usePlayerStore((s) => s.actualQualityText);
+  const qqNative = usePlayerStore((s) => s.currentSongData?.qqNative && s.currentSongData.id === s.currentTrack?.id);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const showLyrics = usePlayerStore((s) => s.showLyrics);
   const user = usePlayerStore((s) => s.user);
@@ -592,7 +593,9 @@ export function PlayerPage() {
           className="pill-btn tap"
           onClick={() => openSheet('quality')}
         >
-          <span className={`src-tag ${src}`}>{src.toUpperCase()}</span>
+          {src === 'qq' && qqNative ? (
+            <span className="src-tag svip" aria-label="QQ 音乐 SVIP 专线">QQ SVIP</span>
+          ) : <span className={`src-tag ${src}`}>{src.toUpperCase()}</span>}
           <span>{qualityLabel}</span>
           <IconChevronDown size={12} />
         </button>

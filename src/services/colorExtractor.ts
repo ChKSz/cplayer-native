@@ -1,3 +1,4 @@
+import { getNativeHttpApi, nativeFetch } from './transport';
 export type RGB = [number, number, number];
 export type FluidPalette = [RGB, RGB, RGB, RGB];
 
@@ -17,13 +18,43 @@ export const DEFAULT_FLUID_PALETTE: FluidPalette = [
 export async function extractFluidPalette(imgUrl: string, seedText = ''): Promise<FluidPalette> {
   if (imgUrl && typeof Image !== 'undefined' && typeof document !== 'undefined') {
     try {
-      const palette = await sampleImageFourQuadrants(imgUrl);
+      let palette = await sampleImageFourQuadrants(imgUrl);
+      // QQ images can be displayed even when WebView cannot read canvas pixels.
+      if (!palette && getNativeHttpApi() && /^https:\/\/y\.gtimg\.cn\/music\/photo_new\//.test(imgUrl)) {
+        const small = imgUrl.replace(/R\d+x\d+M000/, 'R300x300M000');
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const res = await nativeFetch(small, { headers: { 'x-cplayer-cover': 'sample' }, redirect: 'error', signal: controller.signal });
+          if (res.ok) palette = await sampleImageFourQuadrants(`data:image/jpeg;base64,${await res.text()}`);
+        } finally { clearTimeout(timer); }
+      }
       if (palette) return palette;
     } catch {
       // Fall through to deterministic palette
     }
   }
   return seededPalette(seedText || imgUrl || 'cplayer');
+}
+
+// Downweight dark borders and white lettering relative to vivid album colors.
+export function quadrantPalette(d: Uint8ClampedArray): FluidPalette {
+  const pick = (x0: number, y0: number): RGB => {
+    const sum: RGB = [0, 0, 0];
+    let weight = 0;
+    for (let y = y0; y < y0 + 12; y++) {
+      for (let x = x0; x < x0 + 12; x++) {
+        const i = (y * 24 + x) * 4;
+        const chroma = Math.max(d[i], d[i+1], d[i+2]) - Math.min(d[i], d[i+1], d[i+2]);
+        const w = (12 + chroma) * d[i+3];
+        weight += w;
+        for (let c = 0; c < 3; c++) sum[c] += d[i+c] * w;
+      }
+    }
+    const scale = Math.min(.78 / Math.max(1, weight), 140 / Math.max(1, ...sum));
+    return sum.map(v => Math.max(12, Math.round(v * scale))) as RGB;
+  };
+  return [pick(0, 0), pick(12, 0), pick(0, 12), pick(12, 12)];
 }
 
 function sampleImageFourQuadrants(imgUrl: string): Promise<FluidPalette | null> {
@@ -35,18 +66,11 @@ function sampleImageFourQuadrants(imgUrl: string): Promise<FluidPalette | null> 
       clearTimeout(timer);
       try {
         const canvas = document.createElement('canvas');
-        canvas.width = 4;
-        canvas.height = 4;
+        canvas.width = canvas.height = 24;
         const ctx = canvas.getContext('2d');
         if (!ctx) return resolve(null);
-        ctx.drawImage(img, 0, 0, 4, 4);
-        const d = ctx.getImageData(0, 0, 4, 4).data;
-        const pick = (px: number): RGB => [
-          Math.max(12, Math.round(d[px * 4] * 0.78)),
-          Math.max(12, Math.round(d[px * 4 + 1] * 0.78)),
-          Math.max(18, Math.round(d[px * 4 + 2] * 0.78)),
-        ];
-        resolve([pick(0), pick(3), pick(12), pick(15)]);
+        ctx.drawImage(img, 0, 0, 24, 24);
+        resolve(quadrantPalette(ctx.getImageData(0, 0, 24, 24).data));
       } catch {
         resolve(null);
       }

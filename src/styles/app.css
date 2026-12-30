@@ -235,6 +235,17 @@ input[type="search"]::-webkit-search-results-decoration {
 
 .src-tag.wy { background: rgba(239, 68, 68, 0.24); color: #fecaca; }
 .src-tag.qq { background: rgba(34, 197, 94, 0.22); color: #bbf7d0; }
+.src-tag.svip {
+  color: #492910;
+  background: linear-gradient(115deg, #dca24d, #fff2bb 42%, #edb65d 75%, #ffdf91);
+  box-shadow: inset 0 0 0 1px #fff1c280, 0 1px 7px #d791332b;
+  font-weight: 900;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
+@media (max-width: 360px) {
+  .top-bar .pill-btn { gap: 4px; padding: 0 7px; font-size: 11px; }
+}
 .src-tag.kg { background: rgba(59, 130, 246, 0.24); color: #bfdbfe; }
 
 /* ================= Player Page (3D Flip + White Tonearm + 3-Disc Carousel) ================= */

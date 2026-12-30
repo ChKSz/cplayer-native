@@ -51,6 +51,32 @@ export class MusicService {
   public baseUrl: string;
   public quality: QualityLevel;
   private sourceLyricCache = new Map<string, string>();
+  private covers = new Map<string, string>();
+
+  private rememberCover(mid: string, url: string) {
+    if (!url) return;
+    this.covers.set(mid, url);
+    if (this.covers.size > 400) this.covers.delete(this.covers.keys().next().value!);
+  }
+
+  public cachedCover(id: Track['id']) {
+    return songSourceOf(id) === 'qq' ? this.covers.get(stripSourcePrefix(id)) : undefined;
+  }
+
+  public async qqCover(id: Track['id'], signal: AbortSignal) {
+    const mid = stripSourcePrefix(id);
+    if (songSourceOf(id) !== 'qq' || !/^[a-zA-Z0-9]+$/.test(mid) || mid === 'undefined') return '';
+    const cached = this.covers.get(mid);
+    if (cached) return cached;
+    const base = this.baseUrl;
+    const res = await this.auth.fetch(this.apiUrl('/qq_detail', { mid }), { signal });
+    const { data } = await res.json();
+    if (signal.aborted || base !== this.baseUrl || data?.mid !== mid) return '';
+    const url = qqMetadata(data).cover;
+    if (!/^https:\/\//i.test(url)) return '';
+    this.rememberCover(mid, url);
+    return url;
+  }
 
   constructor(auth?: PlayerAuth) {
     this.auth = auth || new PlayerAuth();
@@ -61,6 +87,7 @@ export class MusicService {
 
   public setBaseUrl(url: string): void {
     const clean = (url || API_BASE_DEFAULT).trim().replace(/\/$/, '');
+    this.covers.clear();
     this.baseUrl = clean;
     localStorage.setItem('cp_api_base', clean);
   }
@@ -134,10 +161,12 @@ export class MusicService {
     const res = await this.auth.fetch(url, { signal });
     const json = await res.json();
     const list: Record<string, unknown>[] = Array.isArray(json.list) ? json.list : [];
-    return list.filter((item) => item.mid || item.id).map((item) => ({
-      id: `qq:${item.mid || item.id}`,
-      ...qqMetadata(item),
-    }));
+    return list.filter((item) => item.mid || item.id).map((item) => {
+      const mid = String(item.mid || item.id);
+      const meta = qqMetadata(item);
+      this.rememberCover(mid, meta.cover);
+      return { id: `qq:${mid}`, ...meta, cover: meta.cover || this.covers.get(mid) || '' };
+    });
   }
 
   public async searchKG(query: string, signal?: AbortSignal): Promise<Track[]> {
@@ -211,10 +240,15 @@ export class MusicService {
               ? '128K M4A'
               : 'QQ 音源';
 
+    const meta = qqMetadata(d);
+    this.rememberCover(mid, meta.cover);
     return {
       id: `qq:${mid}`,
       url: String(d.url).replace(/^http:/, 'https:'),
-      ...qqMetadata(d),
+      ...meta,
+      cover: meta.cover || this.covers.get(mid) || '',
+      qqNative: d.mid === mid && typeof d.singer === 'string' && typeof d.lrc === 'string' && !!actual &&
+        (d.format === 'mp3' || d.format === 'flac'),
       requestedLevel,
       level: actual,
       br: actual === '128k' ? 128000 : actual === '320k' ? 320000 : null,

@@ -4,7 +4,9 @@ import {
 } from '../engine/nativeMediaBridge';
 import { nativeFetch } from './transport';
 
-export const APP_VERSION = '1.1.1';
+import { version } from '../../package.json';
+
+export const APP_VERSION = version;
 export const GITHUB_RELEASES_API = 'https://api.github.com/repos/ChKSz/cplayer-native/releases/latest';
 export const GITHUB_RELEASES_PAGE = 'https://github.com/ChKSz/cplayer-native/releases';
 

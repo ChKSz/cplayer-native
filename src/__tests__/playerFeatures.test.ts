@@ -123,7 +123,7 @@ describe('Player store v1.1 native preloading, sleep timer, queue, auto-skip & s
     const h = await setupHarness();
     const fetch = vi.spyOn(h.musicService.auth, 'fetch');
     const song = { mid: 'abc', id: 123, name: 'Test', singer: 'Artist', album: 'Album' };
-    const data = { ...song, url: 'https://example.invalid/audio', lrc: '[00:00]test', bitrate: 'flac' };
+    const data = { ...song, url: 'https://example.invalid/audio', lrc: '[00:00]test', bitrate: 'flac', format: 'flac' };
     fetch.mockResolvedValueOnce(Response.json({ list: [song] }))
       .mockResolvedValueOnce(Response.json(data))
       .mockResolvedValueOnce(Response.json({ ...data, bitrate: 'hires' }));
@@ -137,7 +137,30 @@ describe('Player store v1.1 native preloading, sleep timer, queue, auto-skip & s
     expect(h.loadCalls.map(c => c.cacheKey)).toEqual(['cplayer:track:qq:abc:flac', 'cplayer:track:qq:abc:hires']);
     expect(h.loadCalls[1].startMs).toBe(8000);
     expect(store.getState().actualQualityText).toBe('Hi-Res FLAC');
+    expect(store.getState().currentSongData?.qqNative).toBe(true);
     expect(await h.musicService.getLyric('qq:abc')).toMatchObject({ lrc: data.lrc });
+  });
+
+  it('fills missing QQ artwork via detail once and rejects mismatched results', async () => {
+    const { musicService: api } = await setupHarness();
+    const cover = 'https://example.invalid/cover';
+    const fetch = vi.spyOn(api.auth, 'fetch').mockImplementation(async () => Response.json({ data: { mid: 'abc', cover } }));
+    const signal = new AbortController().signal;
+    expect(await api.qqCover('qq:abc', signal)).toBe(cover);
+    expect(await api.qqCover('qq:abc', signal)).toBe(cover);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][0]).toContain('/qq_detail?mid=abc');
+    expect(await api.qqCover('qq:xyz', signal)).toBe('');
+  });
+
+  it('samples interior colors rather than black borders', async () => {
+    const { quadrantPalette } = await import('../services/colorExtractor');
+    const pixels = new Uint8ClampedArray(24 * 24 * 4);
+    for (let i = 0; i < 576; i++) pixels.set(i % 24 < 3 ? [0,0,0,255] : [220,30,20,255], i * 4);
+    for (const [r,g,b] of quadrantPalette(pixels)) {
+      expect(r).toBe(140);
+      expect(Math.max(g,b)).toBeLessThan(30);
+    }
   });
 
   it('reads both native QQ strings and legacy nested metadata', async () => {
@@ -147,7 +170,7 @@ describe('Player store v1.1 native preloading, sleep timer, queue, auto-skip & s
       .mockResolvedValueOnce(Response.json({ url, singer: 'A', cover: 'http://example.invalid/a', album: 'B' }))
       .mockResolvedValueOnce(Response.json({ url, artists: [{ name: 'A' }], cover: { large: 'http://example.invalid/a' }, album: { name: 'B' } }));
     for (const id of ['qq:a', 'qq:b']) {
-      expect(await h.musicService.getSong(id)).toMatchObject({ artist: 'A', album: 'B', cover: 'https://example.invalid/a', qualityText: '无损 FLAC' });
+      expect(await h.musicService.getSong(id)).toMatchObject({ artist: 'A', album: 'B', cover: 'https://example.invalid/a', qualityText: '无损 FLAC', qqNative: false });
     }
   });
 

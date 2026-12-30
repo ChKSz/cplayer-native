@@ -45,6 +45,7 @@ export interface SongPlaybackData {
   level: string | null;
   br: number | null;
   qualityText?: string;
+  qqNative?: boolean;
 }
 
 export interface LyricWord {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { triggerHaptic } from '../services/transport';
-import { trackCoverOrFallback, usePlayerStore } from '../stores/usePlayerStore';
+import { usePlayerStore } from '../stores/usePlayerStore';
+import { TrackCover } from './TrackCover';
 import { songSourceOf } from '../types/music';
 import {
   IconClose,
@@ -413,7 +414,7 @@ export function PlaylistPage() {
                   }
                 >
                   <div className="track-thumb">
-                    <img src={trackCoverOrFallback(track)} alt="" loading="lazy" />
+                    <TrackCover track={track} />
                     {isCur && (
                       <div className={`eq-overlay ${isPlaying ? '' : 'paused'}`}>
                         <span className="eq-bar" />

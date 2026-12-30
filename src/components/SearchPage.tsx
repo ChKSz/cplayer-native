@@ -1,5 +1,6 @@
 import { useRef } from 'react';
-import { trackCoverOrFallback, usePlayerStore } from '../stores/usePlayerStore';
+import { usePlayerStore } from '../stores/usePlayerStore';
+import { TrackCover } from './TrackCover';
 import { SOURCE_META, songSourceOf, type MusicSource } from '../types/music';
 import { IconClose, IconMore, IconSearch, IconTrash } from './Icons';
 
@@ -127,7 +128,7 @@ export function SearchPage() {
                 onClick={() => void playTrackNow(track)}
               >
                 <div className="track-thumb">
-                  <img src={trackCoverOrFallback(track)} alt="" loading="lazy" />
+                  <TrackCover track={track} />
                   {isCur && (
                     <div className={`eq-overlay ${isPlaying ? '' : 'paused'}`}>
                       <span className="eq-bar" />

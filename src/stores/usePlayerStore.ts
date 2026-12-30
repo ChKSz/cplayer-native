@@ -722,7 +722,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     // Update fluid backdrop immediately (smooth lerp)
     void extractFluidPalette(track.cover, `${track.id}-${track.name}`).then((palette) => {
-      if (songRequestSeq === seq) set({ fluidPalette: palette });
+      if (songRequestSeq === seq && get().currentTrack?.cover === track.cover) set({ fluidPalette: palette });
     });
 
     const engine = ensureAudioEngine();
@@ -984,9 +984,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
               currentTrack: restoredOrder.queue[restoredOrder.currentIndex],
             });
             const cur = restoredOrder.queue[restoredOrder.currentIndex];
-            void extractFluidPalette(cur.cover, `${cur.id}-${cur.name}`).then((palette) =>
-              set({ fluidPalette: palette }),
-            );
+            void extractFluidPalette(cur.cover, `${cur.id}-${cur.name}`).then((palette) => {
+              if (get().currentTrack === cur) set({ fluidPalette: palette });
+            });
           }
         } else if (cpSync.mirror.playlists.length > 0) {
           await get().selectCloudPlaylist(cpSync.mirror.playlists[0].id, false);

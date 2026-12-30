@@ -826,6 +826,11 @@ class MainActivity : TauriActivity() {
       }
 
       var currentUrl = validateAndParseUrl(rawUrl)
+      val coverSample = currentHeaders.remove("x-cplayer-cover") == "sample"
+      if (coverSample) {
+        require(rejectRedirects && currentUrl.protocol == "https" && currentUrl.host == "y.gtimg.cn" &&
+          currentUrl.port == -1 && currentUrl.path.startsWith("/music/photo_new/"))
+      }
       var currentMethod = method.trim().uppercase(Locale.ROOT).ifEmpty { "GET" }
       var currentHasBody = hasBody
       var currentBody = body
@@ -949,9 +954,13 @@ class MainActivity : TauriActivity() {
               }
               val read = stream.read(chunk)
               if (read == -1) break
+              if (coverSample && buffer.size() + read > 512 * 1024) throw IllegalStateException("封面过大")
               buffer.write(chunk, 0, read)
             }
-            String(buffer.toByteArray(), Charsets.UTF_8)
+            if (coverSample && status == 200) {
+              require(conn.contentType?.startsWith("image/") == true)
+              android.util.Base64.encodeToString(buffer.toByteArray(), android.util.Base64.NO_WRAP)
+            } else String(buffer.toByteArray(), Charsets.UTF_8)
           }
         }
 

@@ -6,11 +6,11 @@ import {
 import {
   cpSync,
   musicService,
-  trackCoverOrFallback,
   usePlayerStore,
   type LyricFontSize,
   type SleepTimerMode,
 } from '../stores/usePlayerStore';
+import { TrackCover } from './TrackCover';
 import { QUALITY_OPTIONS, QQ_QUALITY_OPTIONS, qqPreference, songSourceOf } from '../types/music';
 import {
   IconCheck,
@@ -220,7 +220,7 @@ function QueueSheetBody() {
             }}
           >
             <div className="track-thumb">
-              <img src={trackCoverOrFallback(track)} alt="" loading="lazy" />
+              <TrackCover track={track} />
               {isCur && (
                 <div className={`eq-overlay ${isPlaying ? '' : 'paused'}`}>
                   <span className="eq-bar" />
