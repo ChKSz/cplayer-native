@@ -195,6 +195,24 @@ export const QUALITY_OPTIONS: QualityOption[] = [
   },
 ];
 
+export const QQ_SIZES = {
+  standard: '128k', exhigh: '320k', lossless: 'flac', hires: 'hires', jymaster: 'master',
+} as const;
+
+export function qqPreference(level: QualityLevel) {
+  if (level === 'higher') return 'exhigh';
+  if (level === 'sky' || level === 'jyeffect') return 'lossless';
+  return level;
+}
+
+export const QQ_QUALITY_OPTIONS = QUALITY_OPTIONS
+  .filter(({ level }) => level === 'auto' || level in QQ_SIZES)
+  .map((q) => {
+    if (q.level === 'auto') return { ...q, spec: '默认无损 FLAC', hint: '受移动网络限档设置影响' };
+    if (q.level === 'jymaster') return { ...q, format: 'FLAC', spec: 'Master', hint: '以歌曲实际可用音质为准' };
+    return q;
+  });
+
 export function songSourceOf(id: string | number | null | undefined): MusicSource {
   const s = String(id ?? '');
   if (s.startsWith('qq:')) return 'qq';

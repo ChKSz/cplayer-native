@@ -1,5 +1,5 @@
 import { MediaRecovery, type AudioTargetLike } from '../services/mediaRecovery';
-import { buildAudioCacheKey } from '../services/preloadCache';
+import { playbackCacheKey } from '../services/preloadCache';
 import type { SongPlaybackData } from '../types/music';
 import {
   getNativeMediaApi,
@@ -61,7 +61,7 @@ export class AudioEngine {
         current: (snap) => this.currentData !== null && String(this.currentData.id) === String(snap.id),
         restore: async (fresh, time, wasPlaying) => {
           this.currentData = fresh;
-          const cacheKey = buildAudioCacheKey(fresh.id, fresh.requestedLevel || fresh.source);
+          const cacheKey = playbackCacheKey(fresh);
           this.nativeApi?.loadAndPlay(
             String(fresh.id),
             fresh.url,
@@ -287,7 +287,7 @@ export class AudioEngine {
     this.updateMetadata(data);
 
     if (this.nativeApi) {
-      const resolvedKey = cacheKey || buildAudioCacheKey(data.id, data.requestedLevel || data.source);
+      const resolvedKey = cacheKey || playbackCacheKey(data);
       this.nativeBasePosSec = Math.max(0, startTime);
       this.nativeSyncedAtPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.nativePlaying = false;
@@ -336,7 +336,7 @@ export class AudioEngine {
 
   public setNextPreloadedTrack(data: SongPlaybackData, cacheKey?: string): void {
     if (!this.nativeApi?.setNextMediaItem) return;
-    const resolvedKey = cacheKey || buildAudioCacheKey(data.id, data.requestedLevel || data.source);
+    const resolvedKey = cacheKey || playbackCacheKey(data);
     try {
       this.nativeApi.setNextMediaItem(
         String(data.id),

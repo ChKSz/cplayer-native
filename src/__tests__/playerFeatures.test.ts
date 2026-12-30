@@ -37,7 +37,7 @@ function makeTracks(count: number): Track[] {
 async function setupHarness() {
   vi.resetModules();
   const storage = createStorage();
-  const loadCalls: { trackId: string; url: string; cacheKey: string }[] = [];
+  const loadCalls: { trackId: string; url: string; cacheKey: string; startMs: number }[] = [];
   const nextCalls: { trackId: string; url: string; cacheKey: string }[] = [];
   const sleepCalls: { mode: string; durationMs: number }[] = [];
   const repeatCalls: boolean[] = [];
@@ -46,7 +46,7 @@ async function setupHarness() {
   const nativeMedia: CPlayerNativeMediaApi = {
     isAvailable: () => true,
     loadAndPlay: (trackId, url, _t, _a, _al, _c, _ms, cacheKey) => {
-      loadCalls.push({ trackId, url, cacheKey });
+      loadCalls.push({ trackId, url, cacheKey, startMs: _ms });
     },
     setNextMediaItem: (trackId, url, _t, _a, _al, _c, cacheKey) => {
       nextCalls.push({ trackId, url, cacheKey });
@@ -118,6 +118,39 @@ afterEach(() => {
 });
 
 describe('Player store v1.1 native preloading, sleep timer, queue, auto-skip & settings separation', () => {
+  it('uses QQ mid, reloads at the current position and caches the returned quality', async () => {
+    vi.useFakeTimers();
+    const h = await setupHarness();
+    const fetch = vi.spyOn(h.musicService.auth, 'fetch');
+    const song = { mid: 'abc', id: 123, name: 'Test', singer: 'Artist', album: 'Album' };
+    const data = { ...song, url: 'https://example.invalid/audio', lrc: '[00:00]test', bitrate: 'flac' };
+    fetch.mockResolvedValueOnce(Response.json({ list: [song] }))
+      .mockResolvedValueOnce(Response.json(data))
+      .mockResolvedValueOnce(Response.json({ ...data, bitrate: 'hires' }));
+    const tracks = await h.musicService.searchQQ('Test');
+    expect(tracks[0]).toMatchObject({ id: 'qq:abc', artist: 'Artist', album: 'Album' });
+    const store = h.usePlayerStore;
+    await store.getState().playTrackList(tracks, 0);
+    store.setState({ currentTime: 8 });
+    await store.getState().setQuality('jymaster');
+    expect(fetch.mock.calls.slice(1).map(([url]) => new URL(url).searchParams.get('size'))).toEqual(['flac', 'master']);
+    expect(h.loadCalls.map(c => c.cacheKey)).toEqual(['cplayer:track:qq:abc:flac', 'cplayer:track:qq:abc:hires']);
+    expect(h.loadCalls[1].startMs).toBe(8000);
+    expect(store.getState().actualQualityText).toBe('Hi-Res FLAC');
+    expect(await h.musicService.getLyric('qq:abc')).toMatchObject({ lrc: data.lrc });
+  });
+
+  it('reads both native QQ strings and legacy nested metadata', async () => {
+    const h = await setupHarness();
+    const url = 'https://example.invalid/F000test';
+    vi.spyOn(h.musicService.auth, 'fetch')
+      .mockResolvedValueOnce(Response.json({ url, singer: 'A', cover: 'http://example.invalid/a', album: 'B' }))
+      .mockResolvedValueOnce(Response.json({ url, artists: [{ name: 'A' }], cover: { large: 'http://example.invalid/a' }, album: { name: 'B' } }));
+    for (const id of ['qq:a', 'qq:b']) {
+      expect(await h.musicService.getSong(id)).toMatchObject({ artist: 'A', album: 'B', cover: 'https://example.invalid/a', qualityText: '无损 FLAC' });
+    }
+  });
+
   it('preloads next track into ExoPlayer and syncs native background transitions without re-calling loadAndPlay', async () => {
     vi.useFakeTimers();
     const h = await setupHarness();

@@ -277,7 +277,9 @@ export class PlayerAuth {
         if (path === '163_search') url.searchParams.set('limit', '30');
         if (path === '163_music') url.searchParams.set('level', 'exhigh');
         if (path === 'qq_music' || path === 'kugou_music') {
-          url.searchParams.set('size', '320k');
+          if (path !== 'qq_music' || url.searchParams.get('size') !== '128k') {
+            url.searchParams.set('size', '320k');
+          }
           url.searchParams.set('num', '30');
         }
       }

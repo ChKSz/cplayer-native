@@ -37,6 +37,12 @@ export function buildAudioCacheKey(
   return `cplayer:track:${cleanId}:${cleanQ}`;
 }
 
+// A QQ request may be downgraded. Never cache lower-quality bytes as Master.
+export function playbackCacheKey(data: SongPlaybackData, fallback = data.source): string {
+  const actual = String(data.id).startsWith('qq:') && data.level;
+  return buildAudioCacheKey(data.id, actual || data.requestedLevel || fallback);
+}
+
 interface PreloadEntry {
   data: SongPlaybackData;
   fetchedAt: number;

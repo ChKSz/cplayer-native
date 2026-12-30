@@ -107,6 +107,8 @@ describe('PlayerAuth security & member token contract', () => {
     expect(h.requests.at(-1)?.url.searchParams.get('level')).toBe('exhigh');
     await h.auth.fetch(`${API}qq_music?mid=x`);
     expect(h.requests.at(-1)?.url.searchParams.get('size')).toBe('320k');
+    await h.auth.fetch(`${API}qq_music?mid=x&size=128k`);
+    expect(h.requests.at(-1)?.url.searchParams.get('size')).toBe('128k');
     await expect(h.auth.fetch(`${API}163_playlist?id=1`)).rejects.toMatchObject({ status: 403 });
     expect(h.requests.some((r) => r.url.pathname === '/api/163_playlist')).toBe(false);
   });

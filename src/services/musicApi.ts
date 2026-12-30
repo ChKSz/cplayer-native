@@ -1,6 +1,8 @@
 import { PlayerAuth } from './playerAuth';
 import {
   QUALITY_OPTIONS,
+  QQ_SIZES,
+  qqPreference,
   songSourceOf,
   stripSourcePrefix,
   type LyricPayload,
@@ -24,6 +26,25 @@ export function resolveQualityLevel(level: QualityLevel): Exclude<QualityLevel, 
   // Native Android APK defaults `auto` to lossless FLAC
   return 'lossless';
 }
+
+function qqMetadata(item: Record<string, any>) {
+  const artists = item.singer || item.artists;
+  const artist = Array.isArray(artists)
+    ? artists.map((a) => typeof a === 'string' ? a : a?.name).filter(Boolean).join(', ')
+    : artists;
+  const cover = item.cover;
+  return {
+    name: String(item.name || '未知歌曲'),
+    artist: String(artist || '未知歌手'),
+    album: typeof item.album === 'string' ? item.album : item.album?.name || '',
+    cover: String(typeof cover === 'string' ? cover : cover?.large || cover?.medium || cover?.small || '').replace(/^http:/, 'https:'),
+    source: 'QQ Music',
+  };
+}
+
+const QQ_LABELS: Record<string, string> = {
+  '128k': '标准 128K', '320k': 'HQ 320K', flac: '无损 FLAC', hires: 'Hi-Res FLAC', master: '超清母带 FLAC',
+};
 
 export class MusicService {
   public auth: PlayerAuth;
@@ -113,13 +134,9 @@ export class MusicService {
     const res = await this.auth.fetch(url, { signal });
     const json = await res.json();
     const list: Record<string, unknown>[] = Array.isArray(json.list) ? json.list : [];
-    return list.map((item) => ({
-      id: `qq:${item.id}`,
-      name: String(item.name || '未知歌曲'),
-      artist: String(item.artists || '未知歌手'),
-      album: '',
-      cover: String(item.cover || '').replace(/^http:/, 'https:'),
-      source: 'QQ Music',
+    return list.filter((item) => item.mid || item.id).map((item) => ({
+      id: `qq:${item.mid || item.id}`,
+      ...qqMetadata(item),
     }));
   }
 
@@ -145,7 +162,7 @@ export class MusicService {
     signal?: AbortSignal,
   ): Promise<SongPlaybackData> {
     const source = songSourceOf(id);
-    if (source === 'qq') return this.getSongQQ(id, signal);
+    if (source === 'qq') return this.getSongQQ(id, requestedLevel || this.quality, signal);
     if (source === 'kg') return this.getSongKG(id, signal);
 
     const level = resolveQualityLevel(requestedLevel || this.quality);
@@ -171,19 +188,19 @@ export class MusicService {
     throw new Error('获取网易云音源失败');
   }
 
-  private async getSongQQ(id: string | number, signal?: AbortSignal): Promise<SongPlaybackData> {
+  private async getSongQQ(id: string | number, preference: QualityLevel, signal?: AbortSignal): Promise<SongPlaybackData> {
     const mid = stripSourcePrefix(id);
-    const url = this.apiUrl('/qq_music', { mid });
+    const level = qqPreference(preference);
+    const requestedLevel = level === 'auto' ? 'lossless' : level;
+    const url = this.apiUrl('/qq_music', { mid, size: QQ_SIZES[requestedLevel] });
     const res = await this.auth.fetch(url, { signal });
     const d = await res.json();
     if (!d?.url) throw new Error('获取 QQ 音源失败');
-    this.cacheSourceLyric(id, d.lyric?.text);
-    const artist = Array.isArray(d.artists)
-      ? d.artists.map((a: { name?: string }) => a.name).filter(Boolean).join(', ')
-      : String(d.artists || '未知歌手');
-    const cover = d.cover ? d.cover.large || d.cover.medium || d.cover.small || '' : '';
+    this.cacheSourceLyric(id, d.lrc || d.lyric?.text);
+    const bitrate = String(d.bitrate || '').toLowerCase();
+    const actual = Object.hasOwn(QQ_LABELS, bitrate) ? bitrate : null;
     const tag = (String(d.url).match(/\/(F000|M800|M500|C600|C400|C200)/) || [])[1] || '';
-    const qualityText =
+    const legacyLabel =
       tag === 'F000'
         ? '无损 FLAC'
         : tag === 'M800'
@@ -195,17 +212,13 @@ export class MusicService {
               : 'QQ 音源';
 
     return {
-      id: `qq:${d.id || mid}`,
+      id: `qq:${mid}`,
       url: String(d.url).replace(/^http:/, 'https:'),
-      name: String(d.name || '未知歌曲'),
-      artist,
-      album: d.album?.name || '',
-      cover: String(cover).replace(/^http:/, 'https:'),
-      source: 'QQ Music',
-      requestedLevel: null,
-      level: null,
-      br: null,
-      qualityText,
+      ...qqMetadata(d),
+      requestedLevel,
+      level: actual,
+      br: actual === '128k' ? 128000 : actual === '320k' ? 320000 : null,
+      qualityText: actual ? QQ_LABELS[actual] : legacyLabel,
     };
   }
 

@@ -23,7 +23,7 @@ import {
   type FluidPalette,
 } from '../services/colorExtractor';
 import {
-  buildAudioCacheKey,
+  playbackCacheKey,
   PreloadCache,
   resolveEffectiveQuality,
 } from '../services/preloadCache';
@@ -475,7 +475,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     const reqSeqSnapshot = songRequestSeq;
     const effectiveQ = effectiveQualityForStore();
     const src = songSourceOf(nextTrack.id);
-    const cacheTag = src === 'wy' ? effectiveQ : src;
+    const cacheTag = src === 'kg' ? src : effectiveQ;
 
     try {
       const data = await preloadCache.getOrFetch(nextTrack.id, cacheTag, () =>
@@ -494,7 +494,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const latestNext = latest.queue[latestAdj.nextIndex];
       if (!latestNext || String(latestNext.id) !== String(nextTrack.id)) return;
 
-      const exoKey = buildAudioCacheKey(data.id, data.requestedLevel || src);
+      const exoKey = playbackCacheKey(data, src);
       audioEngine?.setNextPreloadedTrack(data, exoKey);
     } catch {
       // Preload errors are silent; fallback happens only if playback actually reaches the track
@@ -582,7 +582,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     const effectiveQ = effectiveQualityForStore();
     const src = songSourceOf(track.id);
-    const cacheTag = src === 'wy' ? effectiveQ : src;
+    const cacheTag = src === 'kg' ? src : effectiveQ;
     const preloaded = preloadCache.getValid(track.id, cacheTag);
 
     const songData: SongPlaybackData = preloaded || {
@@ -593,7 +593,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       album: track.album,
       cover: track.cover,
       source: track.source || src.toUpperCase(),
-      requestedLevel: src === 'wy' ? effectiveQ : null,
+      requestedLevel: src === 'kg' ? null : effectiveQ,
       level: src === 'wy' ? effectiveQ : null,
       br: null,
     };
@@ -602,6 +602,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       ...track,
       name: songData.name || track.name,
       artist: songData.artist || track.artist,
+      album: songData.album || track.album,
       cover: songData.cover || track.cover,
     };
 
@@ -735,7 +736,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     try {
       const effectiveQ = effectiveQualityForStore();
       const src = songSourceOf(track.id);
-      const cacheTag = src === 'wy' ? effectiveQ : src;
+      const cacheTag = src === 'kg' ? src : effectiveQ;
       const songData = await preloadCache.getOrFetch(track.id, cacheTag, () =>
         musicService.getSong(track.id, effectiveQ, controller.signal),
       );
@@ -745,6 +746,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         ...track,
         name: songData.name || track.name,
         artist: songData.artist || track.artist,
+        album: songData.album || track.album,
         cover: songData.cover || track.cover,
       };
 
@@ -762,7 +764,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         );
       }
 
-      const exoKey = buildAudioCacheKey(songData.id, songData.requestedLevel || src);
+      const exoKey = playbackCacheKey(songData, src);
       syncRepeatMode();
       await engine.loadAndPlay(songData, startTime, exoKey);
       if (seq !== songRequestSeq) return;
@@ -1817,7 +1819,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       set({ quality: q });
       get().closeSheet();
       const { currentTrack, currentTime } = get();
-      if (currentTrack && songSourceOf(currentTrack.id) === 'wy') {
+      if (currentTrack && songSourceOf(currentTrack.id) !== 'kg') {
         get().showToast('正在切换音质并无感续播...');
         await loadSongAt(currentTrack, currentTime);
       } else {

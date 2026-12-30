@@ -11,7 +11,7 @@ import {
   type LyricFontSize,
   type SleepTimerMode,
 } from '../stores/usePlayerStore';
-import { QUALITY_OPTIONS, songSourceOf } from '../types/music';
+import { QUALITY_OPTIONS, QQ_QUALITY_OPTIONS, qqPreference, songSourceOf } from '../types/music';
 import {
   IconCheck,
   IconClose,
@@ -77,7 +77,7 @@ export function useSheetHeaderMeta(): { title: string; subtitle: string } {
     case 'quality':
       return {
         title: '音质选择',
-        subtitle: '网易云支持多档音质切换',
+        subtitle: '网易云、QQ 音乐支持多档音质切换',
       };
     case 'account':
       return {
@@ -260,6 +260,7 @@ function QualitySheetBody() {
   const isMeteredNetwork = usePlayerStore((s) => s.isMeteredNetwork);
   const mobileQualityLimit = usePlayerStore((s) => s.mobileQualityLimit);
   const setQuality = usePlayerStore((s) => s.setQuality);
+  const isQQ = usePlayerStore((s) => songSourceOf(s.currentTrack?.id) === 'qq');
 
   return (
     <div role="radiogroup" aria-label="音质选择">
@@ -268,8 +269,8 @@ function QualitySheetBody() {
           当前处于移动网络，无损及以上音质将自动限档为极高 320K（可在设置中关闭）
         </div>
       )}
-      {QUALITY_OPTIONS.map((q) => {
-        const selected = q.level === quality;
+      {(isQQ ? QQ_QUALITY_OPTIONS : QUALITY_OPTIONS).map((q) => {
+        const selected = q.level === (isQQ ? qqPreference(quality) : quality);
         return (
           <button
             key={q.level}
@@ -613,7 +614,10 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
     }
   };
 
-  const qualityOpt = QUALITY_OPTIONS.find((q) => q.level === quality);
+  const isQQ = usePlayerStore((s) => songSourceOf(s.currentTrack?.id) === 'qq');
+  const qualityOpt = (isQQ ? QQ_QUALITY_OPTIONS : QUALITY_OPTIONS).find(
+    (q) => q.level === (isQQ ? qqPreference(quality) : quality),
+  );
   const activeLyricSizeIdx = Math.max(
     0,
     LYRIC_SIZE_OPTIONS.findIndex((o) => o.value === lyricFontSize),
