@@ -67,6 +67,7 @@ import {
   IconTrash,
   IconUser,
 } from './Icons';
+import '../styles/lyric-settings.css';
 
 export function SheetContentRenderer({
   onRequestExpand,
@@ -919,6 +920,10 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
   const showTranslation = usePlayerStore((s) => s.showTranslation);
   const showRomaji = usePlayerStore((s) => s.showRomaji);
   const lyricFontSize = usePlayerStore((s) => s.lyricFontSize);
+  const lyricStatus = usePlayerStore((s) => s.lyricStatus);
+  const lyricOffset = usePlayerStore((s) => s.lyricOffset);
+  const setLyricOffset = usePlayerStore((s) => s.setLyricOffset);
+  const lyricLowPower = usePlayerStore((s) => s.lyricLowPower);
 
   const sleepTimerMode = usePlayerStore((s) => s.sleepTimerMode);
   const sleepTimerEndsAt = usePlayerStore((s) => s.sleepTimerEndsAt);
@@ -1186,11 +1191,56 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
           <div className="lyric-preview-next">能否听清那仰望的人</div>
         </div>
 
+        <div className="sys-group sys-group-pad">
+          <div className="lyric-source-row">
+            <span>当前歌词</span>
+            <span role="status">{currentTrack ? lyricStatus || '加载中…' : '未选择歌曲'}</span>
+          </div>
+          <div className="sys-seg-head">
+            <span className="sys-row-title">单曲时间校准</span>
+            <output className="sys-value accent" aria-label="歌词偏移量">
+              {lyricOffset > 0 ? '+' : ''}{lyricOffset} ms
+            </output>
+          </div>
+          <div className="lyric-offset-actions">
+            <button
+              type="button"
+              className="tap"
+              disabled={!currentTrack || lyricOffset <= -5000}
+              onClick={() => setLyricOffset(Math.max(-5000, lyricOffset - 100))}
+            >
+              延后 100 ms
+            </button>
+            <button
+              type="button"
+              className="tap"
+              disabled={!currentTrack || lyricOffset === 0}
+              onClick={() => setLyricOffset(0)}
+            >
+              重置
+            </button>
+            <button
+              type="button"
+              className="tap"
+              disabled={!currentTrack || lyricOffset >= 5000}
+              onClick={() => setLyricOffset(Math.min(5000, lyricOffset + 100))}
+            >
+              提前 100 ms
+            </button>
+          </div>
+        </div>
+
         <div className="sys-group">
           <SysToggleRow
             title="逐字流光"
             checked={showVerbatim}
             onChange={(v) => setPreference('showVerbatim', v)}
+          />
+          <SysToggleRow
+            title="低功耗模式"
+            rightTag="降低动画帧率"
+            checked={lyricLowPower}
+            onChange={(v) => setPreference('lyricLowPower', v)}
           />
           <SysToggleRow
             title="中文翻译"

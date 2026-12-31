@@ -1,7 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { findActiveLyricIndex, parseLrc, parseLyrics, parseYrc } from '../services/lyrics';
+import { findActiveLyricIndex, lyricFormat, parseLrc, parseLyrics, parseYrc } from '../services/lyrics';
 
 describe('Lyrics parser & time synchronization', () => {
+  it('chooses a complete QRC over a truncated YRC and preserves YRC auxiliary lines', () => {
+    const payload = { lrc: '', tlrc: '', ytlrc: '[00:03]译', yrc: '[1000,500](1000,500,0)甲',
+      qrc: '[1000,500]甲(1000,500)\n[3000,500]乙(3000,500)' };
+    expect(lyricFormat(payload)).toBe('QRC');
+    expect(parseLyrics(payload)[1]).toMatchObject({ text: '乙', translation: '译' });
+  });
+
+  it('keeps short adjacent LRC lines, and merges the slightly shifted matching row once', () => {
+    const mixed = parseLyrics({ lrc: '[00:01]甲\n[00:01.3]乙\n[00:03]丙', tlrc: '[00:03]译',
+      qrc: '[1100,200]甲(1100,200)' });
+    expect(mixed.map(l => l.text)).toEqual(['甲', '乙', '丙']);
+    expect(mixed[0].words).toHaveLength(1);
+    expect(mixed[1].words).toBeUndefined();
+    expect(mixed[2].translation).toBe('译');
+  });
+
+  it('bounds every word by the line end and rejects absurd line lengths', () => {
+    const lines = parseLyrics({ lrc: '[00:03]乙', tlrc: '',
+      qrc: '[1000,500]甲(1200,900000)\n[3000,900000]乙(3000,900000)' });
+    expect(lines[0].words?.[0].duration).toBe(0.3);
+    expect(lines[1].words).toBeUndefined();
+  });
+
   it('parses standard LRC, multi-timestamp lines, and skips JSON metadata', () => {
     const raw = [
       '{"t":0,"c":[{"tx":"meta"}]}',
@@ -76,5 +99,53 @@ describe('Lyrics parser & time synchronization', () => {
     const parsed = parseLyrics(lrc, tlrc);
     expect(parsed[0].translation).toBeNull();
     expect(parsed[1].translation).toBe('第二句翻译');
+  });
+
+  it('reads absolute QRC suffixes, literal parentheses, spaces and aligned auxiliary lines', () => {
+    const payload = {
+      lrc: '', tlrc: '[00:04.02]翻译', romalrc: '[00:04]roman',
+      qrc: '[ar:test]\r\n[4000,800](A) (4000,300)B(4300,500)',
+    };
+    expect(lyricFormat(payload)).toBe('QRC');
+    expect(parseLyrics(payload)).toEqual([{
+      time: 4, duration: 0.8, text: '(A) B', translation: '翻译', romaji: 'roman',
+      words: [{ startTime: 4, duration: 0.3, text: '(A) ' }, { startTime: 4.3, duration: 0.5, text: 'B' }],
+    }]);
+  });
+
+  it('recognizes relative TuneHub klyric and embedded YRC timing without double offsets', () => {
+    for (const klyric of ['[5000,600]<0,200,0>A<200,400,0>B', '[5000,600](5000,200,0)A(5200,400,0)B']) {
+      const payload = { lrc: '', tlrc: '[00:05]译', klyric };
+      expect(lyricFormat(payload)).toBe('KLYRIC');
+      expect(parseLyrics(payload)[0]).toMatchObject({
+        text: 'AB', translation: '译', words: [{ startTime: 5 }, { startTime: 5.2 }],
+      });
+    }
+  });
+
+  it('falls through malformed or out-of-order timestamps and never treats opaque data as lyrics', () => {
+    const data = {
+      yrc: '[2000,500](2000,500,0)Y', qrc: '[2000,500]Q(2000,500)',
+      klyric: '[2000,500]<0,500,0>K', lrc: '[00:02]L', tlrc: '',
+    };
+    expect(lyricFormat(data)).toBe('YRC');
+    data.yrc = '[2000,500](2500,50,0)A(2100,30,0)B';
+    expect(lyricFormat(data)).toBe('QRC');
+    data.qrc = '[2000,500]Q(100,100)';
+    expect(lyricFormat(data)).toBe('KLYRIC');
+    data.klyric = 'unknown';
+    expect(lyricFormat(data)).toBe('LRC');
+    expect(parseLyrics(data)[0].text).toBe('L');
+    data.lrc = '[ar:artist]';
+    expect(lyricFormat(data)).toBeNull();
+    expect(parseLyrics(data)).toEqual([]);
+  });
+
+  it('fills missing YRC translations and romaji from ordinary auxiliary timestamps', () => {
+    const lines = parseLyrics({ lrc: '', yrc: '[1000,200](1000,200,0)A\n[3000,200](3000,200,0)B',
+      tlrc: '[00:01]old\n[00:03]second', ytlrc: '[00:01]new\n[00:03]//',
+      romalrc: '[00:03]roman', yromalrc: 'invalid' });
+    expect(lines[0].translation).toBe('new');
+    expect(lines[1]).toMatchObject({ translation: 'second', romaji: 'roman' });
   });
 });

@@ -72,6 +72,17 @@ function harness(
 const API = 'https://api.chksz.com/api/';
 
 describe('PlayerAuth security & member token contract', () => {
+  it('authorizes only the exact QQ lyric path without adding guest audio parameters', async () => {
+    const h = harness();
+    await h.auth.fetch(`${API}qq_lyric?mid=abc`);
+    const call = h.requests.at(-1)!;
+    expect(call.url.search).toBe('?mid=abc');
+    expect(new Headers(call.options.headers).get('Authorization')).toBe('Bearer signed-1');
+    await expect(h.auth.fetch(`${API}qq_lyric/other`)).rejects.toThrow(/不支持播放凭证/);
+    await h.auth.fetch('https://example.invalid/api/qq_lyric?mid=abc');
+    expect(new Headers(h.requests.at(-1)?.options.headers).has('Authorization')).toBe(false);
+  });
+
   it('member-only site asks guests to log in and lets members play without a challenge', async () => {
     const h = harness(null, { config: { enabled: true, guestEnabled: false, sitekey: '' } });
     await expect(h.auth.fetch(`${API}163_search`)).rejects.toThrow(/请登录账号/);

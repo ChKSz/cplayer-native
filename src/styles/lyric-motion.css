@@ -1,0 +1,40 @@
+/* Plain distant rows and the word window share whitespace and wrapping rules. */
+.lyrics-box .lyric-main {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lyrics-box .yrc-word {
+  max-width: 100%;
+  vertical-align: baseline;
+  transform-origin: center 70%;
+  transition: transform 160ms ease-out, text-shadow 180ms ease-out;
+}
+
+.lyrics-box:not(.quiet-lyrics) .lyric-line.active .yrc-word[data-state="active"] {
+  transform: translateY(-0.075em) scale(1.045);
+}
+
+.lyrics-box:not(.quiet-lyrics) .lyric-line.active .sustained[data-state="active"] {
+  text-shadow: 0 0 0.4em rgba(255, 255, 255, 0.42);
+}
+
+.lyrics-box.quiet-lyrics .lyric-line,
+.lyrics-box.quiet-lyrics .yrc-word {
+  transition: none;
+  transform: none;
+}
+
+.lyric-countdown {
+  position: absolute;
+  top: 3%;
+  align-self: center;
+  padding: 4px 12px;
+  border-radius: 99px;
+  background: rgba(0, 0, 0, 0.24);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}

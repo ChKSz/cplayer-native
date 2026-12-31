@@ -11,7 +11,7 @@ import {
   recordRecentPlaylist,
 } from '../services/listeningHistory';
 import { PlayerAuth } from '../services/playerAuth';
-import { parseLyrics } from '../services/lyrics';
+import { LyricLoader } from '../services/lyricLoader';
 import {
   getAdjacentIndices,
   restoreOriginalOrder,
@@ -20,11 +20,9 @@ import {
 import {
   clearDbCaches,
   deleteMediaAsset,
-  getCachedLyric,
   getCachedPlaylist,
   getDbCacheStats,
   listMediaAssetsByPrefix,
-  setCachedLyric,
   setCachedPlaylist,
   setMediaAsset,
 } from '../services/cacheDb';
@@ -121,6 +119,7 @@ export type SleepTimerMode = 'off' | '15' | '30' | '60' | 'track';
 
 export type PreferenceKey =
   | 'showVerbatim'
+  | 'lyricLowPower'
   | 'showTranslation'
   | 'showRomaji'
   | 'fluidPowerSave'
@@ -130,6 +129,7 @@ export type PreferenceKey =
 
 const PREF_STORAGE_KEYS: Record<PreferenceKey, string> = {
   showVerbatim: 'cp_lyric_yrc',
+  lyricLowPower: 'cp_lyric_low_power',
   showTranslation: 'cp_lyric_trans',
   showRomaji: 'cp_lyric_roma',
   fluidPowerSave: 'cp_fluid_power_save',
@@ -163,6 +163,18 @@ function readBoolPref(key: PreferenceKey, fallback = true): boolean {
   return val !== '0' && val !== 'false';
 }
 
+function clampOffset(ms: number) {
+  return Number.isFinite(ms) ? Math.max(-5000, Math.min(5000, Math.round(ms))) : 0;
+}
+
+function lyricState(track?: Track) {
+  return {
+    lyrics: [] as LyricLine[],
+    lyricStatus: track ? '正在加载歌词…' : '未选择歌曲',
+    lyricOffset: track ? clampOffset(Number(safeStorageGet(`cp_lyric_offset:${track.id}`))) : 0,
+  };
+}
+
 function readLyricFontSize(): LyricFontSize {
   const val = safeStorageGet(LYRIC_SIZE_KEY);
   return val === 'sm' || val === 'lg' ? val : 'md';
@@ -171,6 +183,7 @@ function readLyricFontSize(): LyricFontSize {
 const playerAuth = new PlayerAuth();
 export const cpSync = new CPSync();
 export const musicService = new MusicService(playerAuth);
+const lyricLoader = new LyricLoader(musicService);
 const preloadCache = new PreloadCache();
 
 let audioEngine: AudioEngine | null = null;
@@ -287,6 +300,10 @@ export interface PlayerStoreState {
   pendingAddCount: number;
   actualQualityText: string | null;
   lyrics: LyricLine[];
+  lyricStatus: string;
+  lyricOffset: number;
+  lyricLowPower: boolean;
+  setLyricOffset: (ms: number) => void;
   fluidPalette: FluidPalette;
   isMeteredNetwork: boolean;
   failedTrackOffer: Track | null;
@@ -619,6 +636,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
       const exoKey = playbackCacheKey(data, src);
       audioEngine?.setNextPreloadedTrack(data, exoKey);
+      void lyricLoader.load(nextTrack.id);
     } catch {
       // Preload errors are silent; fallback happens only if playback actually reaches the track
     }
@@ -634,6 +652,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       st.queue.length <= 1 ||
       st.currentIndex < 0
     ) {
+      lyricLoader.cancelPreload();
       audioEngine?.clearNextPreloadedTrack();
       return;
     }
@@ -670,17 +689,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     }
   };
 
-  const loadLyricsFor = async (id: string | number, seq: number) => {
-    const cached = await getCachedLyric(id);
-    if (cached && seq === songRequestSeq) {
-      set({ lyrics: parseLyrics(cached) });
-    }
-    const fetched = await musicService.getLyric(id);
-    if (fetched && seq === songRequestSeq) {
-      set({ lyrics: parseLyrics(fetched) });
-      void setCachedLyric(id, fetched);
-    }
-  };
+  const loadLyricsFor = (id: string | number, seq: number) =>
+    lyricLoader.load(id, (snapshot) => {
+      if (seq === songRequestSeq) set(snapshot);
+    });
 
   const handleNativeTrackTransition = (mediaId: string) => {
     const st = get();
@@ -747,7 +759,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       isBuffering: false,
       currentTime: 0,
       duration: 0,
-      lyrics: [],
+      ...lyricState(mergedTrack),
       actualQualityText: computeQualityBadge(songData),
       failedTrackOffer: null,
     });
@@ -831,6 +843,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   ) => {
     const seq = ++songRequestSeq;
     lastPreloadRefreshSeq = -1;
+    lyricLoader.select(track.id);
     if (!opts.autoAdvance) {
       consecutiveAutoSkipErrors = 0;
     }
@@ -851,7 +864,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       isBuffering: true,
       currentTime: startTime,
       duration: 0,
-      lyrics: [],
+      ...lyricState(track),
       actualQualityText: null,
       failedTrackOffer: null,
     });
@@ -899,6 +912,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         });
       }
 
+      void loadLyricsFor(mergedTrack.id, seq);
       const exoKey = playbackCacheKey(songData, src);
       syncRepeatMode();
       await engine.loadAndPlay(songData, startTime, exoKey);
@@ -906,13 +920,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
       consecutiveAutoSkipErrors = 0;
       persistPlaybackProgress(mergedTrack);
-      void loadLyricsFor(mergedTrack.id, seq);
       scheduleNextPreload(120);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       if (seq !== songRequestSeq) return;
 
       const msg = err instanceof Error ? err.message : '播放失败';
+      if (get().lyricStatus === '正在加载歌词…') set({ lyricStatus: '歌词未就绪' });
       if (msg.includes('登录')) {
         consecutiveAutoSkipErrors = 0;
         set({ isBuffering: false, isPlaying: false });
@@ -992,7 +1006,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     mobileQualities: musicService.mobileQualities,
     pendingAddCount: cpSync.pendingAddCount,
     actualQualityText: null,
-    lyrics: [],
+    ...lyricState(),
+    lyricLowPower: readBoolPref('lyricLowPower', false),
     fluidPalette: DEFAULT_FLUID_PALETTE,
     isMeteredNetwork: false,
     failedTrackOffer: null,
@@ -1180,6 +1195,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
               queue: restoredOrder.queue,
               currentIndex: restoredOrder.currentIndex,
               currentTrack: restoredOrder.queue[restoredOrder.currentIndex],
+              ...lyricState(restoredOrder.queue[restoredOrder.currentIndex]),
+              lyricStatus: '等待播放',
             });
             const cur = restoredOrder.queue[restoredOrder.currentIndex];
             maybeExtractPalette(cur.cover, `${cur.id}-${cur.name}`, (palette) => {
@@ -1382,11 +1399,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         if (value) scheduleNextPreload(150);
         else {
           cancelScheduledPreload();
+          lyricLoader.cancelPreload();
           audioEngine?.clearNextPreloadedTrack();
         }
       }
     },
 
+    setLyricOffset: (ms) => {
+      const track = get().currentTrack;
+      if (!track) return;
+      const lyricOffset = clampOffset(ms);
+      safeStorageSet(`cp_lyric_offset:${track.id}`, String(lyricOffset));
+      set({ lyricOffset });
+    },
     setLyricFontSize: (lyricFontSize) => {
       safeStorageSet(LYRIC_SIZE_KEY, lyricFontSize);
       set({ lyricFontSize });
@@ -1475,6 +1500,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     clearMetadataCache: async () => {
+      lyricLoader.clear();
       await clearDbCaches();
       get().showToast('已清理歌单与歌词本地缓存');
     },
@@ -2186,6 +2212,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     clearQueue: (opts) => {
       queueOrigin = null;
       ++songRequestSeq;
+      lyricLoader.select();
       lastPreloadRefreshSeq = -1;
       consecutiveAutoSkipErrors = 0;
       latestNativeAudioInfo = null;
@@ -2209,7 +2236,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         isBuffering: false,
         currentTime: 0,
         duration: 0,
-        lyrics: [],
+        ...lyricState(),
         actualQualityText: null,
         failedTrackOffer: null,
       });

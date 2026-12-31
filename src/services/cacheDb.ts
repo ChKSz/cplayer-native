@@ -79,9 +79,11 @@ export async function setCachedPlaylist(id: string, name: string, songs: Track[]
   });
 }
 
+export type CachedLyric = LyricPayload & { timestamp: number; missing?: boolean };
+
 export async function getCachedLyric(
   songId: string | number,
-): Promise<LyricPayload | null> {
+): Promise<CachedLyric | null> {
   const db = await openDb();
   if (!db) return null;
   return new Promise((resolve) => {
@@ -96,6 +98,11 @@ export async function getCachedLyric(
                 lrc: val.lrc || '',
                 tlrc: val.tlrc || '',
                 romalrc: val.romalrc || '',
+                qrc: val.qrc || '',
+                klyric: val.klyric || '',
+                timestamp: val.version === 2 ? val.timestamp : 0,
+                embedded: val.embedded === true,
+                missing: val.missing === true,
                 yrc: val.yrc || '',
                 ytlrc: val.ytlrc || '',
                 yromalrc: val.yromalrc || '',
@@ -104,6 +111,7 @@ export async function getCachedLyric(
         );
       };
       req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -112,7 +120,7 @@ export async function getCachedLyric(
 
 export async function setCachedLyric(
   songId: string | number,
-  payload: LyricPayload,
+  payload: CachedLyric,
 ): Promise<void> {
   const db = await openDb();
   if (!db) return;
@@ -121,15 +129,11 @@ export async function setCachedLyric(
       const tx = db.transaction('lyrics', 'readwrite');
       tx.objectStore('lyrics').put({
         songId: String(songId),
-        lrc: payload.lrc || '',
-        tlrc: payload.tlrc || '',
-        romalrc: payload.romalrc || '',
-        yrc: payload.yrc || '',
-        ytlrc: payload.ytlrc || '',
-        yromalrc: payload.yromalrc || '',
-        timestamp: Date.now(),
+        ...payload,
+        version: 2,
       });
       tx.oncomplete = () => resolve();
+      tx.onabort = () => resolve();
       tx.onerror = () => resolve();
     } catch {
       resolve();

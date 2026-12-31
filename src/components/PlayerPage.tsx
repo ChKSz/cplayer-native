@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { findActiveLyricIndex } from '../services/lyrics';
+import '../styles/lyric-motion.css';
 import { getAdjacentIndices } from '../services/queueOrder';
 import { triggerHaptic } from '../services/transport';
 import { DiscGestures } from '../services/discGestures';
@@ -31,16 +32,46 @@ function fmtTime(sec: number): string {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
+export function lyricSeekTime(lineTime: number, offsetSec: number, duration: number) {
+  const target = Math.max(0, lineTime - offsetSec);
+  return duration > 0 ? Math.min(duration, target) : target;
+}
+
+// A start-only LRC gives no reliable end time. Avoid counting down over a sustained note.
+export function lyricCountdown(lines: LyricLine[], active: number, time: number) {
+  const next = lines[active + 1];
+  if (!next || time >= next.time) return 0;
+  const current = lines[active];
+  let end = 0;
+  if (current) {
+    if (!current.duration && !current.words?.length) return 0;
+    end = current.time + (current.duration ?? 0);
+    for (const word of current.words ?? []) end = Math.max(end, word.startTime + word.duration);
+  }
+  return time >= end && next.time - end >= 4 ? Math.ceil(next.time - time) : 0;
+}
+
+function useReducedMotion() {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!query) return;
+    const update = () => setReduced(query.matches);
+    update();
+    query.addEventListener?.('change', update);
+    return () => query.removeEventListener?.('change', update);
+  }, []);
+  return reduced;
+}
+
 interface LyricRowProps {
   line: LyricLine;
   index: number;
   isActive: boolean;
-  isFocused: boolean;
-  isPast: boolean;
   depthClass: string;
-  scrubTime: number | null;
-  isPlaying: boolean;
-  showLyrics: boolean;
+  fixedTime: number | null;
+  offsetSec: number;
+  lowPower: boolean;
   showVerbatim: boolean;
   showTranslation: boolean;
   showRomaji: boolean;
@@ -56,22 +87,20 @@ const LyricRow = memo(function LyricRow({
   line,
   index,
   isActive,
-  isPast,
   depthClass,
-  scrubTime,
-  isPlaying,
-  showLyrics,
+  fixedTime,
+  offsetSec,
+  lowPower,
   showVerbatim,
   showTranslation,
   showRomaji,
   lineRefs,
 }: LyricRowProps) {
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
-  const isScrubbing = scrubTime !== null;
   const hasWords = Boolean(showVerbatim && line.words && line.words.length > 0);
 
-  useEffect(() => {
-    if (!hasWords || !line.words) return;
+  useLayoutEffect(() => {
+    if (!isActive || !hasWords || !line.words) return;
 
     const applyAtTime = (t: number) => {
       const words = line.words!;
@@ -79,14 +108,6 @@ const LyricRow = memo(function LyricRow({
         const span = wordRefs.current[i];
         if (!span) continue;
         const w = words[i];
-        if (!isActive) {
-          const nextState = isPast ? 'past' : 'future';
-          if (span.dataset.state !== nextState) {
-            span.dataset.state = nextState;
-            span.style.setProperty('--word-p', isPast ? '100%' : '0%');
-          }
-          continue;
-        }
         const elapsed = t - w.startTime;
         if (elapsed <= 0) {
           if (span.dataset.state !== 'future') {
@@ -100,22 +121,29 @@ const LyricRow = memo(function LyricRow({
           }
         } else {
           const p = Math.max(0, Math.min(1, elapsed / w.duration));
-          span.dataset.state = 'active';
+          if (span.dataset.state !== 'active') span.dataset.state = 'active';
           span.style.setProperty('--word-p', `${(p * 100).toFixed(2)}%`);
         }
       }
     };
 
     const readPreciseTime = (): number => {
-      if (scrubTime !== null) return scrubTime;
-      if (!isPlaying) return usePlayerStore.getState().currentTime;
+      if (fixedTime !== null) return fixedTime;
       const engineTime = getPreciseAudioTime();
-      return engineTime > 0 ? engineTime : usePlayerStore.getState().currentTime;
+      return (engineTime > 0 ? engineTime : usePlayerStore.getState().currentTime) + offsetSec;
     };
 
     applyAtTime(readPreciseTime());
 
-    if (!isActive || !showLyrics || !isPlaying || isScrubbing) return;
+    if (fixedTime !== null) return;
+
+    // Avoid even waking on every vsync in battery saver mode.
+    if (lowPower) {
+      const timer = window.setInterval(() => {
+        if (!document.hidden) applyAtTime(readPreciseTime());
+      }, 50);
+      return () => window.clearInterval(timer);
+    }
 
     let rafId = 0;
     const tick = () => {
@@ -124,7 +152,7 @@ const LyricRow = memo(function LyricRow({
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [hasWords, line.words, isActive, isPast, showLyrics, isPlaying, isScrubbing, scrubTime]);
+  }, [hasWords, line.words, isActive, fixedTime, offsetSec, lowPower]);
 
   return (
     <div
@@ -141,7 +169,7 @@ const LyricRow = memo(function LyricRow({
                 ref={(el) => {
                   wordRefs.current[wi] = el;
                 }}
-                className="yrc-word"
+                className={w.duration >= 0.8 ? 'yrc-word sustained' : 'yrc-word'}
               >
                 {w.text}
               </span>
@@ -202,6 +230,11 @@ export function PlayerPage() {
   const user = usePlayerStore((s) => s.user);
   const syncStatus = usePlayerStore((s) => s.syncStatus);
   const showVerbatim = usePlayerStore((s) => s.showVerbatim);
+  const offsetSec = usePlayerStore((s) => s.lyricOffset) / 1000;
+  const lyricLowPower = usePlayerStore((s) => s.lyricLowPower);
+  const reducedMotion = useReducedMotion();
+  const quietLyrics = lyricLowPower || reducedMotion;
+  const lyricVisible = usePlayerStore((s) => s.showLyrics && s.activeTab === 0 && !s.activeSheet);
   const showTranslation = usePlayerStore((s) => s.showTranslation);
   const showRomaji = usePlayerStore((s) => s.showRomaji);
   const lyricFontSize = usePlayerStore((s) => s.lyricFontSize);
@@ -261,10 +294,43 @@ export function PlayerPage() {
   const displayTime = scrubTime !== null ? scrubTime : currentTime;
   const ratio = duration > 0 ? Math.max(0, Math.min(1, displayTime / duration)) : 0;
 
+  const lyricTime = displayTime + offsetSec;
   const activeLyricIdx = useMemo(
-    () => findActiveLyricIndex(lyrics, displayTime),
-    [lyrics, displayTime],
+    () => findActiveLyricIndex(lyrics, lyricTime),
+    [lyrics, lyricTime],
   );
+  const countdown = lyricVisible && !userBrowsing ? lyricCountdown(lyrics, activeLyricIdx, lyricTime) : 0;
+  const fixedTime = scrubTime !== null || !isPlaying || isBuffering ? lyricTime : null;
+  // Normal playback ticks (including countdown changes) need no row reconciliation.
+  const lyricRows = useMemo(() => {
+    const center = userBrowsing ? focusedLineIdx : Math.max(0, activeLyricIdx);
+    return lyrics.map((line, idx) => {
+      const isActive = idx === activeLyricIdx;
+      const dist = activeLyricIdx >= 0 ? Math.abs(idx - activeLyricIdx) : 0;
+      let depthClass = '';
+      if (isActive) depthClass = 'active';
+      else if (userBrowsing && idx === focusedLineIdx) depthClass = 'focused';
+      else if (!userBrowsing && dist >= 3) depthClass = 'far';
+      else if (!userBrowsing && dist === 2) depthClass = 'mid';
+      return (
+        <LyricRow
+          key={`${line.time}-${idx}`}
+          line={line}
+          index={idx}
+          isActive={isActive}
+          depthClass={depthClass}
+          fixedTime={isActive ? fixedTime : null}
+          offsetSec={offsetSec}
+          lowPower={quietLyrics}
+          showVerbatim={lyricVisible && showVerbatim && Math.abs(idx - center) <= 10}
+          showTranslation={showTranslation}
+          showRomaji={showRomaji}
+          lineRefs={lineRefs}
+        />
+      );
+    });
+  }, [lyrics, activeLyricIdx, userBrowsing, focusedLineIdx, fixedTime, offsetSec, quietLyrics,
+    lyricVisible, showVerbatim, showTranslation, showRomaji]);
 
   // Adjacent tracks for 3-disc carousel (1:1 parity with playPrev/playNext)
   const { prevTrack, nextTrack } = useMemo(() => {
@@ -389,9 +455,11 @@ export function PlayerPage() {
   }, [currentTrack?.id, cancelScrollAnim, setBrowsingState]);
 
   useEffect(() => {
-    if (!showLyrics || userBrowsing || activeLyricIdx < 0) return;
-    scrollToActiveRef.current(460);
-  }, [activeLyricIdx, showLyrics, userBrowsing]);
+    if (!lyricVisible || userBrowsing) return;
+    scrollToActiveRef.current(quietLyrics ? 0 : 460);
+    return cancelScrollAnim;
+  }, [activeLyricIdx, lyricVisible, userBrowsing, quietLyrics, cancelScrollAnim,
+    lyrics, lyricFontSize, showTranslation, showRomaji, showVerbatim]);
 
   useEffect(() => {
     return () => {
@@ -408,10 +476,16 @@ export function PlayerPage() {
     const targetY = box.scrollTop + box.clientHeight * 0.42;
     let bestIdx = 0;
     let bestDist = Infinity;
-    for (let i = 0; i < lyrics.length; i++) {
+    // Row centers are ordered even with translations and multi-line wrapping.
+    let lo = 0;
+    let hi = lyrics.length - 1;
+    while (lo <= hi) {
+      const i = (lo + hi) >>> 1;
       const el = lineRefs.current[i];
-      if (!el) continue;
+      if (!el) break;
       const mid = el.offsetTop + el.clientHeight / 2;
+      if (mid < targetY) lo = i + 1;
+      else hi = i - 1;
       const d = Math.abs(mid - targetY);
       if (d < bestDist) {
         bestDist = d;
@@ -626,6 +700,7 @@ export function PlayerPage() {
 
   const armEngaged = isPlaying && !draggingDisc && !showLyrics;
   const focusedLine = lyrics[focusedLineIdx];
+  const focusedTime = focusedLine ? lyricSeekTime(focusedLine.time, offsetSec, duration) : 0;
   const isFavorite = Boolean(
     currentTrack && savedCloudTrackIds.includes(String(currentTrack.id)),
   );
@@ -932,7 +1007,7 @@ export function PlayerPage() {
           >
             <div
               ref={lyricsBoxRef}
-              className={`lyrics-box lyric-size-${lyricFontSize}`}
+              className={`lyrics-box lyric-size-${lyricFontSize}${quietLyrics ? ' quiet-lyrics' : ''}`}
               data-testid="lyrics-box"
               onScroll={handleLyricsUserScroll}
               onWheel={() => enterUserBrowsing()}
@@ -983,39 +1058,7 @@ export function PlayerPage() {
               }}
             >
               {lyrics.length > 0 ? (
-                lyrics.map((line, idx) => {
-                  const isActive = idx === activeLyricIdx;
-                  const isFocused = userBrowsing && idx === focusedLineIdx;
-                  const isPast = activeLyricIdx >= 0 && idx < activeLyricIdx;
-                  const dist = activeLyricIdx >= 0 ? Math.abs(idx - activeLyricIdx) : 0;
-                  const depthClass = isActive
-                    ? 'active'
-                    : isFocused
-                      ? 'focused'
-                      : !userBrowsing && dist >= 3
-                        ? 'far'
-                        : !userBrowsing && dist === 2
-                          ? 'mid'
-                          : '';
-                  return (
-                    <LyricRow
-                      key={`${line.time}-${idx}`}
-                      line={line}
-                      index={idx}
-                      isActive={isActive}
-                      isFocused={isFocused}
-                      isPast={isPast}
-                      depthClass={depthClass}
-                      scrubTime={scrubTime}
-                      isPlaying={isPlaying}
-                      showLyrics={showLyrics}
-                      showVerbatim={showVerbatim}
-                      showTranslation={showTranslation}
-                      showRomaji={showRomaji}
-                      lineRefs={lineRefs}
-                    />
-                  );
-                })
+                lyricRows
               ) : (
                 <div className="empty-box">
                   <span>{currentTrack ? '纯音乐，请欣赏' : '尚未开始播放'}</span>
@@ -1038,10 +1081,15 @@ export function PlayerPage() {
               )}
             </div>
 
+            {countdown > 0 && (
+              <div className="lyric-countdown" role="timer">
+                {activeLyricIdx < 0 ? '前奏' : '间奏'} · {countdown} 秒
+              </div>
+            )}
             {/* NetEase-style centerline scrubber shown ONLY while manually browsing lyrics */}
             {userBrowsing && lyrics.length > 0 && focusedLine && (
               <div className="lyric-scrub-line" data-testid="lyric-scrub-line">
-                <span className="lyric-scrub-time">{fmtTime(focusedLine.time)}</span>
+                <span className="lyric-scrub-time">{fmtTime(focusedTime)}</span>
                 <span className="lyric-scrub-rule" />
                 <button
                   type="button"
@@ -1053,7 +1101,7 @@ export function PlayerPage() {
                     e.stopPropagation();
                     if (userIdleTimerRef.current) clearTimeout(userIdleTimerRef.current);
                     setBrowsingState(false);
-                    seekTo(focusedLine.time);
+                    seekTo(focusedTime);
                     if (!isPlaying) void togglePlay();
                     void triggerHaptic('light');
                   }}

@@ -156,6 +156,7 @@ export class MusicService {
   public setBaseUrl(url: string): void {
     const clean = (url || API_BASE_DEFAULT).trim().replace(/\/$/, '');
     this.covers.clear();
+    this.sourceLyricCache.clear();
     this.baseUrl = clean;
     localStorage.setItem('cp_api_base', clean);
   }
@@ -184,8 +185,9 @@ export class MusicService {
   }
 
   private cacheSourceLyric(id: string | number, lrc: string | undefined | null): void {
-    if (!lrc) return;
-    if (this.sourceLyricCache.size > 50) {
+    if (typeof lrc !== 'string' || !lrc.trim()) return;
+    this.sourceLyricCache.delete(String(id));
+    if (this.sourceLyricCache.size >= 50) {
       const oldest = this.sourceLyricCache.keys().next().value;
       if (oldest !== undefined) this.sourceLyricCache.delete(oldest);
     }
@@ -400,41 +402,52 @@ export class MusicService {
     };
   }
 
-  public async getLyric(id: string | number): Promise<LyricPayload | null> {
-    const source = songSourceOf(id);
-    if (source === 'qq' || source === 'kg') {
-      const key = String(id);
-      if (this.sourceLyricCache.has(key)) {
-        const cached = this.sourceLyricCache.get(key);
-        return cached ? { lrc: cached, tlrc: '' } : null;
-      }
-      try {
-        await this.getSong(id);
-        const lrc = this.sourceLyricCache.get(key);
-        return lrc ? { lrc, tlrc: '' } : null;
-      } catch {
-        return null;
-      }
-    }
+  public getEmbeddedLyric(id: string | number): LyricPayload | null {
+    const lrc = this.sourceLyricCache.get(String(id));
+    if (!lrc) return null;
+    return songSourceOf(id) === 'qq' ? { lrc, tlrc: '', embedded: true } : { lrc, tlrc: '' };
+  }
 
-    const url = this.apiUrl('/163_lyric', { id });
+  public async getLyric(id: string | number, signal?: AbortSignal): Promise<LyricPayload | null> {
+    signal?.throwIfAborted();
+    const source = songSourceOf(id);
+    // KuGou only supplies lyrics with playback. Never resolve audio again for lyrics.
+    if (source === 'kg') return this.getEmbeddedLyric(id);
+    const url = source === 'qq'
+      ? this.apiUrl('/qq_lyric', { mid: stripSourcePrefix(id) })
+      : this.apiUrl('/163_lyric', { id });
     try {
-      const res = await this.auth.fetch(url);
+      const res = await this.auth.fetch(url, { signal });
+      signal?.throwIfAborted();
+      if (res.status === 404 || res.status === 204) return this.getEmbeddedLyric(id);
       const json = await res.json();
-      if (json.code === 200 && json.data) {
-        return {
-          lrc: json.data.lrc || '',
-          tlrc: json.data.tlyric || '',
-          romalrc: json.data.romalrc || '',
-          yrc: json.data.yrc || '',
-          ytlrc: json.data.ytlrc || '',
-          yromalrc: json.data.yromalrc || '',
-        };
+      signal?.throwIfAborted();
+      if (json.code === 404) return this.getEmbeddedLyric(id);
+      if (json.code !== 200) throw new Error('获取歌词失败');
+      const data = json.data;
+      if (data === null) return this.getEmbeddedLyric(id);
+      if (typeof data !== 'object' || Array.isArray(data)) throw new Error('歌词响应格式错误');
+      const field = (key: string): string => typeof data[key] === 'string' ? data[key] : '';
+      const lrc = field('lrc');
+      const yrc = field('yrc');
+      const qrc = field('qrc');
+      const klyric = field('klyric');
+      if (![lrc, yrc, qrc, klyric].some(text => text.trim())) return this.getEmbeddedLyric(id);
+      return {
+        lrc, yrc, qrc, klyric,
+        tlrc: field('tlyric'), romalrc: field('romalrc'),
+        ytlrc: field('ytlrc'), yromalrc: field('yromalrc'),
+      };
+    } catch (error) {
+      signal?.throwIfAborted();
+      const failure = error as { name?: string; status?: number };
+      if (failure?.name === 'AbortError') throw error;
+      const fallback = this.getEmbeddedLyric(id);
+      if (fallback || failure?.status === 404) {
+        return fallback;
       }
-    } catch {
-      // Ignore lyric fetch failure
+      throw error;
     }
-    return null;
   }
 
   public async fetchQQPlaylist(input: string, signal: AbortSignal, progress?: (count: number) => void) {

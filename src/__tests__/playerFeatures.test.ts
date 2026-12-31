@@ -156,21 +156,120 @@ describe('Player store v1.1 native preloading, sleep timer, queue, auto-skip & s
     const fetch = vi.spyOn(h.musicService.auth, 'fetch');
     const song = { mid: 'abc', id: 123, name: 'Test', singer: 'Artist', album: 'Album' };
     const data = { ...song, url: 'https://example.invalid/audio', lrc: '[00:00]test', bitrate: 'flac', format: 'flac' };
-    fetch.mockResolvedValueOnce(Response.json({ list: [song] }))
-      .mockResolvedValueOnce(Response.json(data))
-      .mockResolvedValueOnce(Response.json({ ...data, bitrate: 'hires' }));
+    fetch.mockImplementation(async input => {
+      const url = new URL(input);
+      if (url.pathname === '/api/qq_lyric') return Response.json({ code: 404 });
+      if (!url.searchParams.has('mid')) return Response.json({ list: [song] });
+      return Response.json(url.searchParams.get('size') === 'master' ? { ...data, bitrate: 'hires' } : data);
+    });
     const tracks = await h.musicService.searchQQ('Test');
     expect(tracks[0]).toMatchObject({ id: 'qq:abc', artist: 'Artist', album: 'Album' });
     const store = h.usePlayerStore;
     await store.getState().playTrackList(tracks, 0);
     store.setState({ currentTime: 8 });
     await store.getState().setQuality('jymaster');
-    expect(fetch.mock.calls.slice(1).map(([url]) => new URL(url).searchParams.get('size'))).toEqual(['flac', 'master']);
+    const playback = fetch.mock.calls.map(([url]) => new URL(url)).filter(url => url.pathname === '/api/qq_music' && url.searchParams.has('mid'));
+    expect(playback.map(url => url.searchParams.get('size'))).toEqual(['flac', 'master']);
     expect(h.loadCalls.map(c => c.cacheKey)).toEqual(['cplayer:track:qq:abc:flac', 'cplayer:track:qq:abc:hires']);
     expect(h.loadCalls[1].startMs).toBe(8000);
     expect(store.getState().actualQualityText).toBe('Hi-Res FLAC');
     expect(store.getState().currentSongData?.qqNative).toBe(true);
-    expect(await h.musicService.getLyric('qq:abc')).toMatchObject({ lrc: data.lrc });
+    expect(await h.musicService.getLyric('qq:abc')).toMatchObject({ lrc: data.lrc, embedded: true });
+  });
+
+  it('plays QQ word timings, restores per-track calibration and reuses preloaded lyrics', async () => {
+    vi.useFakeTimers();
+    const { musicService, usePlayerStore: store } = await setupHarness();
+    const requests: string[] = [];
+    vi.spyOn(musicService.auth, 'fetch').mockImplementation(async input => {
+      const url = new URL(input);
+      const mid = url.searchParams.get('mid')!;
+      if (url.pathname === '/api/qq_lyric') {
+        requests.push(mid);
+        return Response.json({ code: 200, data: {
+          qrc: `[1000,500]${mid}(1000,500)`, tlyric: '[00:01]测试',
+        } });
+      }
+      return Response.json({ url: 'https://example.invalid/audio', lrc: '[00:01]临时' });
+    });
+    const tracks = makeTracks(2).map((track, i) => ({ ...track, id: `qq:test${i}` }));
+    await store.getState().playTrackList(tracks, 0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(requests).toEqual(['test0', 'test1']);
+    expect(store.getState().lyrics[0]).toMatchObject({ translation: '测试', words: [{ text: 'test0' }] });
+    store.getState().setLyricOffset(6000);
+    expect(store.getState().lyricOffset).toBe(5000);
+    store.getState().setLyricOffset(-300);
+    await store.getState().playTrackList(tracks, 1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(store.getState().lyricOffset).toBe(0);
+    expect(store.getState().lyrics[0].text).toBe('test1');
+    expect(store.getState().lyricStatus).toContain('QRC · 本地缓存');
+    await store.getState().playTrackList(tracks, 0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(store.getState().lyricOffset).toBe(-300);
+    expect(requests).toHaveLength(2);
+  });
+
+  it('prefers dedicated QQ lyrics, retaining word timing and auxiliary tracks', async () => {
+    const { musicService: api } = await setupHarness();
+    const signal = new AbortController().signal;
+    const data = { qrc: '[100,200]A(100,200)', yrc: '[100,200](100,200,0)A', tlyric: '[00:00]B', romalrc: '[00:00]C' };
+    const fetch = vi.spyOn(api.auth, 'fetch')
+      .mockResolvedValueOnce(Response.json({ url: 'https://example.invalid/a', lyric: { text: '[00:00]A' } }))
+      .mockResolvedValueOnce(Response.json({ code: 200, data }))
+      .mockRejectedValueOnce(new Error('offline'));
+    await api.getSong('qq:abc');
+    const embedded = api.getEmbeddedLyric('qq:abc');
+    expect(embedded).toMatchObject({ lrc: '[00:00]A', embedded: true });
+    const lyrics = await api.getLyric('qq:abc', signal);
+    expect(lyrics).toMatchObject({ lrc: '', qrc: data.qrc, yrc: data.yrc, tlrc: data.tlyric, romalrc: data.romalrc });
+    expect(lyrics).not.toHaveProperty('embedded');
+    expect(fetch).toHaveBeenNthCalledWith(2, `${api.baseUrl}/qq_lyric?mid=abc`, { signal });
+    expect(await api.getLyric('qq:abc')).toEqual(embedded);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('distinguishes missing lyrics from temporary failures without fetching audio', async () => {
+    const { musicService: api } = await setupHarness();
+    const fetch = vi.spyOn(api.auth, 'fetch')
+      .mockRejectedValueOnce(Object.assign(new Error('missing'), { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ code: 200, data: { lrc: ' ', qrc: '' } }))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(Response.json({ code: 503 }));
+    expect(await api.getLyric('qq:abc')).toBeNull();
+    expect(await api.getLyric('qq:abc')).toBeNull();
+    await expect(api.getLyric('qq:abc')).rejects.toThrow('offline');
+    await expect(api.getLyric('qq:abc')).rejects.toThrow();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(4).fill(`${api.baseUrl}/qq_lyric?mid=abc`));
+  });
+
+  it('does not replace cancellation with embedded lyrics, even on a late response', async () => {
+    const { musicService: api } = await setupHarness();
+    const controller = new AbortController();
+    const fetch = vi.spyOn(api.auth, 'fetch')
+      .mockResolvedValueOnce(Response.json({ url: 'https://example.invalid/a', lrc: '[00:00]A' }))
+      .mockResolvedValueOnce(Response.json({ code: 200, data: {} }));
+    await api.getSong('qq:abc');
+    const pending = api.getLyric('qq:abc', controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(api.getLyric('qq:abc', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps NetEase klyric and reads KuGou lyrics only from playback', async () => {
+    const { musicService: api } = await setupHarness();
+    const klyric = '[100,200](100,200,0)A';
+    const fetch = vi.spyOn(api.auth, 'fetch')
+      .mockResolvedValueOnce(Response.json({ code: 200, data: { klyric } }))
+      .mockResolvedValueOnce(Response.json({ code: 200, data: { streamUrl: 'https://example.invalid/a', lyrics: '[00:00]B' } }));
+    expect(await api.getLyric(123)).toMatchObject({ klyric });
+    expect(fetch.mock.calls[0][0]).toBe(`${api.baseUrl}/163_lyric?id=123`);
+    expect(await api.getLyric('kg:abc')).toBeNull();
+    await api.getSong('kg:abc');
+    expect(await api.getLyric('kg:abc')).toEqual({ lrc: '[00:00]B', tlrc: '' });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('fills missing QQ artwork via detail once and rejects mismatched results', async () => {

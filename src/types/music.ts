@@ -80,6 +80,9 @@ export interface LyricPayload {
   tlrc: string;
   romalrc?: string;
   yrc?: string;
+  qrc?: string;
+  klyric?: string;
+  embedded?: boolean; // Fallback lyrics included in the playback response.
   ytlrc?: string;
   yromalrc?: string;
 }
