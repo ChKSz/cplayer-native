@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CPSync } from '../services/cpSync';
+import { checkSyncHealth, CPSync } from '../services/cpSync';
 import { nativeFetch } from '../services/transport';
 import type { SyncTrack } from '../types/music';
 
@@ -57,6 +57,47 @@ async function seed() {
   await api.getPlaylist(id);
   return api;
 }
+
+describe('Sync health check', () => {
+  const node = 'https://backup.example.com/api/v1';
+
+  it('checks only the selected node without authentication', async () => {
+    request.mockResolvedValueOnce(ok({ status: 'up' }));
+    expect(await checkSyncHealth(node)).toEqual({ online: true, latencyMs: expect.any(Number) });
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, init] = request.mock.calls[0];
+    expect(url).toBe(`${node}/health`);
+    expect(init).toMatchObject({ credentials: 'omit', redirect: 'error', cache: 'no-store' });
+    expect(new Headers(init?.headers).has('Authorization')).toBe(false);
+  });
+
+  it('rejects unhealthy nodes, unrelated success pages and network failures', async () => {
+    request.mockResolvedValueOnce(fail(503))
+      .mockResolvedValueOnce(new Response('<html>Login</html>'))
+      .mockResolvedValueOnce(ok({ status: 'down' }))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    for (const reason of ['服务异常 (503)', '响应异常', '响应异常', '无法连接']) {
+      expect(await checkSyncHealth(node)).toEqual({ online: false, reason });
+    }
+  });
+
+  it('aborts a stalled probe and allows a fresh check', async () => {
+    vi.useFakeTimers();
+    try {
+      request.mockImplementationOnce((_, init) => new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      }));
+      const probe = checkSyncHealth(node);
+      await vi.advanceTimersByTimeAsync(4500);
+      expect(await probe).toEqual({ online: false, reason: '连接超时' });
+      request.mockResolvedValueOnce(ok({ status: 'up' }));
+      expect((await checkSyncHealth(node)).online).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('CPSync offline mirror', () => {
   it('restores the bound account offline and coalesces concurrent retries into an append only', async () => {

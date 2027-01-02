@@ -63,6 +63,33 @@ export interface SyncError extends Error {
   payload?: unknown;
 }
 
+export type SyncHealth =
+  | { online: true; latencyMs: number }
+  | { online: false; reason: string };
+
+// Probe only the displayed node, without credentials, failover or session changes.
+export async function checkSyncHealth(baseUrl: string): Promise<SyncHealth> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  const start = performance.now();
+  try {
+    const res = await nativeFetch(`${baseUrl}/health`, {
+      signal: controller.signal, redirect: 'error', cache: 'no-store', credentials: 'omit',
+    });
+    if (!res.ok) return { online: false, reason: `服务异常 (${res.status})` };
+    const body = await res.json();
+    if (body?.ok !== true || body.data?.status !== 'up') {
+      return { online: false, reason: '响应异常' };
+    }
+    return { online: true, latencyMs: Math.round(performance.now() - start) };
+  } catch (err) {
+    if (controller.signal.aborted) return { online: false, reason: '连接超时' };
+    return { online: false, reason: err instanceof SyntaxError ? '响应异常' : '无法连接' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface ConflictContext {
   local: PlaylistDetail;
   remote: PlaylistDetail;

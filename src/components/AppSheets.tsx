@@ -3,6 +3,7 @@ import {
   APP_VERSION,
   isNativeApkUpdateSupported,
 } from '../services/appUpdater';
+import { checkSyncHealth, type SyncHealth } from '../services/cpSync';
 import {
   clearListeningHistory,
   listeningHistory,
@@ -954,6 +955,18 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
   const [, setClockTick] = useState(0);
   const [cacheStats, setCacheStats] = useState({ audioBytes: 0, playlistCount: 0, lyricCount: 0 });
   const [newNodeUrl, setNewNodeUrl] = useState('');
+  const [syncHealth, setSyncHealth] = useState<SyncHealth | 'checking' | null>(null);
+
+  useEffect(() => {
+    setSyncHealth(null);
+  }, [activeSyncUrl]);
+
+  const onCheckSync = async () => {
+    if (syncHealth === 'checking') return;
+    setSyncHealth('checking');
+    const result = await checkSyncHealth(activeSyncUrl);
+    if (usePlayerStore.getState().activeSyncUrl === activeSyncUrl) setSyncHealth(result);
+  };
 
   // Hidden Easter Egg: tap version footer 5 times to unlock developer endpoints
   const [eggClicks, setEggClicks] = useState(0);
@@ -1056,6 +1069,28 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
   const activeLyricSizeIdx = Math.max(
     0,
     LYRIC_SIZE_OPTIONS.findIndex((o) => o.value === lyricFontSize),
+  );
+
+  const syncHealthRow = (
+    <button
+      type="button"
+      className="sys-row tap-soft"
+      disabled={syncHealth === 'checking'}
+      onClick={() => void onCheckSync()}
+    >
+      <span className="sys-row-title">检测 Sync 在线状态</span>
+      <span className="sys-row-right" aria-live="polite">
+        {!syncHealth || syncHealth === 'checking' ? (
+          <span className="sys-value">{syncHealth ? '检测中…' : '点击检测'}</span>
+        ) : (
+          <span className={`sys-sync-pill ${syncHealth.online ? 'ok' : 'warn'}`}>
+            <i className="sys-sync-dot" />
+            {syncHealth.online ? `在线 · ${syncHealth.latencyMs} ms` : syncHealth.reason}
+          </span>
+        )}
+        <IconRefresh size={15} />
+      </span>
+    </button>
   );
 
   const developerCard = showAdvanced ? (
@@ -1330,6 +1365,7 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
           <div className="sys-static-row">
             <span className="node-url-text">{activeSyncUrl}</span>
           </div>
+          {syncHealthRow}
         </div>
 
         <div className="sys-section">
@@ -1507,6 +1543,7 @@ function SettingsSheetBody({ onRequestExpand }: { onRequestExpand?: () => void }
             <IconChevronRight size={15} />
           </span>
         </button>
+        {syncHealthRow}
       </div>
 
       {/* Group 1: 核心体验 */}
